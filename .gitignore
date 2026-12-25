@@ -19,7 +19,7 @@ build/
 *.egg-info/
 
 # Local secrets (if any, e.g., local_config.yaml)
-local_config.yaml
+local_config*.yaml
 
 # Downloaded Files and Data
 src/data
