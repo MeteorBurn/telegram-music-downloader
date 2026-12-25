@@ -3,7 +3,7 @@ import re
 import unicodedata
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any, AsyncIterator, Dict, Optional, Tuple, Union
 
 from logger import format_critical_message, get_logger
 from models import (
@@ -137,7 +137,6 @@ class MediaFilter:
     def should_process_media(self, media_info, resuming: bool = False) -> bool:
         try:
             parsed_message = ParsedMessage.from_payload(media_info)
-            filename = parsed_message.filename or "unknown"
 
             if not parsed_message.is_downloadable:
                 self.logger.debug(
@@ -145,28 +144,9 @@ class MediaFilter:
                 )
                 return False
 
-            if not self._check_file_type(parsed_message):
-                self.logger.info(f"[FILTER] type: {parsed_message.filename}")
-                return False
-
-            format_details = self._get_format_filter_details(parsed_message)
-            if format_details is not None:
-                self.logger.info(f"[FILTER] format: {format_details} {filename}")
-                return False
-
-            size_details = self._get_size_filter_details(parsed_message)
-            if size_details is not None:
-                self.logger.info(f"[FILTER] size: {size_details} {filename}")
-                return False
-
-            date_details = self._get_date_filter_details(parsed_message, resuming)
-            if date_details is not None:
-                self.logger.info(f"[FILTER] date: {date_details} {filename}")
-                return False
-
-            duration_details = self._get_duration_filter_details(parsed_message)
-            if duration_details is not None:
-                self.logger.info(f"[FILTER] duration: {duration_details} {filename}")
+            rejection = self.get_rejection(parsed_message, resuming)
+            if rejection is not None:
+                self.logger.info(f"[FILTER] {rejection}")
                 return False
 
             self.logger.debug(f"All filters passed: {parsed_message.filename}")
@@ -178,6 +158,33 @@ class MediaFilter:
                 filename = getattr(media_info, "filename", "unknown")
             self.logger.error(f"[FAIL] Filter error for {filename}: {exc}")
             return False
+
+    def get_rejection(
+        self, parsed_message: ParsedMessage, resuming: bool = False
+    ) -> Optional[str]:
+        """Name the first filter that rejects the message, or None if all pass."""
+        filename = parsed_message.filename or "unknown"
+
+        if not self._check_file_type(parsed_message):
+            return f"type: {parsed_message.filename}"
+
+        format_details = self._get_format_filter_details(parsed_message)
+        if format_details is not None:
+            return f"format: {format_details} {filename}"
+
+        size_details = self._get_size_filter_details(parsed_message)
+        if size_details is not None:
+            return f"size: {size_details} {filename}"
+
+        date_details = self._get_date_filter_details(parsed_message, resuming)
+        if date_details is not None:
+            return f"date: {date_details} {filename}"
+
+        duration_details = self._get_duration_filter_details(parsed_message)
+        if duration_details is not None:
+            return f"duration: {duration_details} {filename}"
+
+        return None
 
     def _check_file_type(self, media_info: ParsedMessage) -> bool:
         if not self.file_types:
@@ -293,6 +300,31 @@ class ChannelProcessor:
         self.tracker_manager = tracker_manager
         self.download_coordinator = download_coordinator
         self.logger = logger
+
+    async def get_scan_bounds(self, channel_name: str, entity) -> Tuple[int, int]:
+        context = self._get_channel_context(channel_name, entity)
+        return await self.parser.get_scan_bounds(entity, context.last_processed_id)
+
+    async def iter_counted_messages(
+        self, channel_name: str, entity
+    ) -> AsyncIterator[Tuple[int, bool]]:
+        """Yield (message ID, would be queued) for the next scan; saves no progress."""
+        context = self._get_channel_context(channel_name, entity)
+        async for message in self.parser.parse_messages(
+            entity,
+            last_processed_id=context.last_processed_id,
+            config_channel_id=context.channel_id,
+            counting=True,
+        ):
+            yield message.message_id, (
+                message.has_media
+                and message.is_downloadable
+                and message.has_download_locator
+                and self.media_filter.get_rejection(
+                    message, resuming=bool(context.last_processed_id)
+                )
+                is None
+            )
 
     async def process_channel(
         self, channel_name: str, entity, max_files: int = 0

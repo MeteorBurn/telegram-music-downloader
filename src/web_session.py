@@ -180,6 +180,7 @@ class WebSessionManager:
             "total_channels": None,
             "current_channel": None,
             "channels_done": [],
+            "counting": None,
             "progress": None,
             "results": self._results,
             "summary": self._summary,
@@ -191,6 +192,7 @@ class WebSessionManager:
                 if config is not None:
                     payload["total_channels"] = len(config.get_channels() or [])
                 payload["current_channel"] = getattr(runner, "current_channel", None)
+                payload["counting"] = getattr(runner, "counting", None)
                 session_results = getattr(runner, "session_results", None)
                 if session_results:
                     payload["channels_done"] = [

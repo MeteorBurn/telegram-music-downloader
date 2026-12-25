@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -13,6 +14,9 @@ from telegram import (
     create_client,
     create_message_parser,
 )
+
+
+COUNT_LOG_INTERVAL_SECONDS = 5
 
 
 class SessionRunner:
@@ -35,6 +39,7 @@ class SessionRunner:
         self.channel_processor = None
         self.session_results: Optional[Dict[str, Any]] = None
         self.current_channel = None
+        self.counting: Optional[Dict[str, Any]] = None
 
     async def initialize_client(self, interactive: bool = True):
         self.logger.info("[INIT] Connecting to Telegram...")
@@ -59,6 +64,75 @@ class SessionRunner:
             logger=self.logger,
         )
         self.logger.info("[INIT] Telegram client ready")
+
+    async def _count_files(self, entities, max_files: int) -> int:
+        """Count the files to download; 0 when the count failed."""
+        self.logger.info("[COUNT] Counting files before the download...")
+        self.counting = {
+            "channel": None,
+            "files": 0,
+            "messages": 0,
+            "percent": None,
+            "remaining_seconds": None,
+        }
+        started = last_logged = time.monotonic()
+        files = messages = scanned_ids = 0
+        try:
+            bounds = [
+                await self.channel_processor.get_scan_bounds(name, entity)
+                for name, entity in entities
+            ]
+            total_ids = sum(end - start for start, end in bounds)
+
+            for (name, entity), (start, end) in zip(entities, bounds):
+                self.counting["channel"] = name
+                async for message_id, wanted in (
+                    self.channel_processor.iter_counted_messages(name, entity)
+                ):
+                    messages += 1
+                    files += wanted
+                    # Message IDs have gaps, so the share is approximate.
+                    done_ids = scanned_ids + min(message_id, end) - start
+                    share = done_ids / total_ids if total_ids else 0
+                    if max_files > 0:
+                        share = max(share, files / max_files)
+                    now = time.monotonic()
+                    self.counting.update(files=files, messages=messages)
+                    if share > 0:
+                        self.counting.update(
+                            percent=round(share * 100, 1),
+                            remaining_seconds=round(
+                                (now - started) * (1 - share) / share
+                            ),
+                        )
+                    if now - last_logged >= COUNT_LOG_INTERVAL_SECONDS:
+                        last_logged = now
+                        self._log_counting()
+                    if max_files > 0 and files >= max_files:
+                        break
+                if max_files > 0 and files >= max_files:
+                    break
+                scanned_ids += end - start
+        except Exception as exc:
+            self.logger.warning(
+                f"[WARN] Could not count files, the total will grow during the download: {exc}"
+            )
+            return 0
+        finally:
+            self.counting = None
+
+        self.logger.info(
+            f"[COUNT] Files to download: {files} ({messages} messages checked in {time.monotonic() - started:.0f} s)"
+        )
+        return files
+
+    def _log_counting(self) -> None:
+        counting = self.counting
+        line = f"[COUNT] {counting['files']} files in {counting['messages']} messages"
+        if counting["percent"] is not None:
+            minutes, seconds = divmod(counting["remaining_seconds"], 60)
+            line += f", {counting['percent']:.0f}% checked, download starts in about {minutes:02d}:{seconds:02d}"
+        self.logger.info(line)
 
     async def run_download_session(self, max_files: int = 0) -> Dict[str, Any]:
         session_results = {
@@ -90,6 +164,10 @@ class SessionRunner:
 
         self.logger.info(
             f"[SESSION] Processing {len(entities)} channel(s), {self.config.get_concurrent_downloads()} concurrent workers, max files: {max_files if max_files > 0 else 'unlimited'}"
+        )
+        # Before start(): its clock drives the download speed and ETA.
+        self.download_coordinator.expected_files = await self._count_files(
+            entities, max_files
         )
         await self.download_coordinator.start()
 
@@ -124,6 +202,8 @@ class SessionRunner:
                     "messages_processed"
                 ]
 
+            # Everything is queued, so the real total replaces the estimate.
+            self.download_coordinator.expected_files = 0
             self.logger.info(
                 "[SESSION] Scanning finished, waiting for downloads to complete..."
             )

@@ -131,6 +131,11 @@ function runningProgress(status) {
 
 const PRIMER = [
   {
+    iconName: "hourglass-medium",
+    title: "Count files first",
+    text: "New messages are checked before the download, so the total is known from the start.",
+  },
+  {
     iconName: "broadcast",
     title: "Scan channels in order",
     text: "Each channel is read from its last checkpoint, oldest message first.",
@@ -394,6 +399,25 @@ export function mount(root) {
     const done = status.channels_done?.length ?? 0;
     badge.set(state);
     setAttr(deck, "data-live", state === "running");
+
+    const counting = state === "running" ? status.counting : null;
+    if (counting) {
+      const known = counting.percent !== null;
+      setDisplay("Counting");
+      setCount(counting.files, null, `${plural(counting.files, "file")} to download so far`);
+      setText(
+        sub,
+        known
+          ? `${Math.floor(counting.percent)}% of messages checked. Download starts in about ${fmtDuration(counting.remaining_seconds)}.`
+          : "Checking messages to find the total. The download starts right after.",
+      );
+      setContext([
+        "Counting files",
+        ...(counting.channel === null ? [] : [{ key: channelText(counting.channel), node: () => channelLabel(counting.channel) }]),
+      ]);
+      meter.set({ mode: known ? "determinate" : "indeterminate", fraction: (counting.percent ?? 0) / 100, live: true, text: "Counting files" });
+      return;
+    }
 
     if (!progress && isActive(status)) {
       // No coordinator numbers yet (connecting) or any more (stopping): the total is unknown.

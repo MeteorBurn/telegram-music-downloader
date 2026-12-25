@@ -471,6 +471,7 @@ The app appends to the same file, rotating it at 10 MiB and keeping five older c
 | Look for | Meaning |
 |---|---|
 | `[AUTH]` · `[CHANNEL]` | Login and channel scanning |
+| `[COUNT]` | Files counted before the download, with the time left |
 | `[QUEUE]` · `[WORKER_N]` | Queued files and worker activity |
 | `[OK]` | Successful download |
 | `[SKIP]` · `[FILTER]` | A file was skipped or rejected by a filter |

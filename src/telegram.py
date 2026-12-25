@@ -1,8 +1,9 @@
 import asyncio
 import errno
 import re
+from datetime import timedelta
 from types import SimpleNamespace
-from typing import Any, AsyncIterator, Awaitable, Dict, List, Optional
+from typing import Any, AsyncIterator, Awaitable, Dict, List, Optional, Tuple
 
 from logger import get_logger
 from models import DownloadRequest, ParsedMessage
@@ -210,14 +211,40 @@ class MessageParser:
 
         return entities
 
+    async def get_scan_bounds(
+        self, entity, last_processed_id: Optional[int] = None
+    ) -> Tuple[int, int]:
+        """IDs of the messages just before and at the end of the next scan."""
+        date_filter = self.config.get_date_filter()
+        date_from = date_filter.get("from")
+        date_to = date_filter.get("to")
+
+        start = last_processed_id or 0
+        if not start and date_from:
+            start = await self._newest_message_id(entity, date_from)
+        end = await self._newest_message_id(
+            entity, date_to + timedelta(days=1) if date_to else None
+        )
+        return start, max(start, end)
+
+    async def _newest_message_id(self, entity, before=None) -> int:
+        async for message in self.client.iter_messages(
+            entity, limit=1, offset_date=before
+        ):
+            return message.id
+        return 0
+
     async def parse_messages(
         self,
         entity,
         last_processed_id: Optional[int] = None,
         limit: Optional[int] = None,
         config_channel_id: Optional[str] = None,
+        counting: bool = False,
     ) -> AsyncIterator[ParsedMessage]:
-        timeout = self.config.get_message_timeout()
+        # The pause is local: Telegram sends messages in pages of 100 either way.
+        timeout = 0 if counting else self.config.get_message_timeout()
+        log = self.logger.debug if counting else self.logger.info
 
         try:
             kwargs = {
@@ -235,16 +262,16 @@ class MessageParser:
                 and last_processed_id > 0
             ):
                 kwargs["min_id"] = last_processed_id
-                self.logger.info(
+                log(
                     f"Parsing messages from channel {entity.title} starting after message ID {last_processed_id}"
                 )
             elif date_from is not None:
                 kwargs["offset_date"] = date_from
-                self.logger.info(
+                log(
                     f"Parsing messages from channel {entity.title} starting from date {date_from.strftime('%Y-%m-%d')}"
                 )
             else:
-                self.logger.info(
+                log(
                     f"Parsing messages from channel {entity.title} from the beginning"
                 )
 
@@ -252,7 +279,7 @@ class MessageParser:
             async for message in self.client.iter_messages(entity, **kwargs):
                 if date_to and message.date and message.date.date() > date_to.date():
                     # Not yielded: a checkpoint past it would lose it if the end date moves.
-                    self.logger.info(
+                    log(
                         f"Reached the end date {date_to.date().isoformat()} in channel {entity.title}"
                     )
                     return

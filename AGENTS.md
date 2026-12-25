@@ -75,6 +75,12 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
   new messages and move the checkpoint past them. Sessions never rewrite the date.
   `filters.date.to` is applied here, not in `MediaFilter`: the scan ends at the first later
   message without yielding it, so the checkpoint stays before it.
+- Before the coordinator starts, `SessionRunner._count_files()` runs the same scan and
+  filters over all channels with `counting=True` to get the total. It must not register
+  messages or keep requests: file references expire, so the real scan reads them again.
+  Percent and time left are estimates from message IDs (`runner.counting`, `counting` in
+  `/api/session`). A failed count only logs a warning. `expected_files` is dropped once
+  scanning ends, so progress then uses the real queued total.
 - A scan error raises `ScanError`. `run_download_session()` continues with the other
   channels, finishes queued downloads, fills in the totals and then raises one `ScanError`
   naming every unfinished channel. Any other error stops the session at once.
@@ -234,7 +240,7 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
 - `console.log` uses UTF-8, append mode, 10 MiB rotation and five backups. Runtime
   events and summaries obey `logging.level`.
 - Keep event markers ASCII (`[OK]`, `[SKIP]`, `[FILTER]`, `[FAIL]`, `[CRITICAL]`,
-  `[QUEUE]`, `[RENAME]`, `[WORKER_N]`). Use `format_critical_message()` for critical output.
+  `[COUNT]`, `[QUEUE]`, `[RENAME]`, `[WORKER_N]`). Use `format_critical_message()` for critical output.
   Existing diagnostics and summary lines do not all have a marker.
 - Use `emit_session_message` / `emit_session_lines` for output that belongs in the
   transcript. They can still print when `logging.console` is false; that option only

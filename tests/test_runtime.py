@@ -1287,10 +1287,15 @@ class FakeTelegram:
     async def get_entity(self, channel):
         return SimpleNamespace(id=1, title=f"Title {channel}")
 
-    async def iter_messages(self, entity, reverse=False, min_id=0, **_kwargs):
-        if not reverse:
-            return
+    async def iter_messages(
+        self, entity, reverse=False, min_id=0, offset_date=None, **_kwargs
+    ):
         channel = entity.title.removeprefix("Title ")
+        if not reverse:
+            for message_id, date in reversed(self.channels[channel].items()):
+                if not offset_date or date.replace(tzinfo=None) < offset_date:
+                    yield self._build_message(message_id, date)
+            return
         for message_id, date in self.channels[channel].items():
             if message_id > min_id:
                 self.last_scanned_id = message_id
@@ -1474,6 +1479,50 @@ class DownloadSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._checkpoint(runner, "@good"), 3)
         self.assertEqual(runner.session_results["total_files_downloaded"], 5)
         self.assertEqual(runner.session_results["channels_processed"], 1)
+
+    async def test_files_are_counted_before_the_download(self):
+        too_late = datetime(2026, 9, 20, 12, tzinfo=timezone.utc)
+        cases = [("all", 0, 9), ("limit", 4, 4), ("count fails", 0, 0)]
+        for name, max_files, expected in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as output_dir:
+                telegram = FakeTelegram(
+                    {"@a": {**self._messages(4), 50: too_late}, "@b": self._messages(5)}
+                )
+                runner = self._build_runner(telegram, output_dir)
+                runner.config.date_to = datetime(2026, 9, 16)
+                runner.config.max_files = max_files
+                if name == "count fails":
+                    runner.parser.get_scan_bounds = None
+                coordinator = runner.download_coordinator
+                real_start = coordinator.start
+                seen = []
+                counting = []
+                real_log = runner._log_counting
+
+                def log_counting():
+                    counting.append(dict(runner.counting))
+                    real_log()
+
+                async def start():
+                    # Counting saves no progress and is over before the download.
+                    seen.append((coordinator.expected_files, runner.counting))
+                    seen.append(self._checkpoint(runner))
+                    await real_start()
+                    seen.append(coordinator.get_progress_info()["total_tasks"])
+
+                coordinator.start = start
+                runner._log_counting = log_counting
+                with patch("app.COUNT_LOG_INTERVAL_SECONDS", 0):
+                    results = await self._run(runner)
+
+                self.assertEqual(seen, [(expected, None), None, expected])
+                self.assertEqual(results["total_files_downloaded"], max_files or 9)
+                self.assertEqual(coordinator.expected_files, 0)
+                if expected:
+                    percents = [item["percent"] for item in counting]
+                    self.assertEqual(percents, sorted(percents))
+                    self.assertEqual(percents[-1], 100)
+                    self.assertEqual(counting[-1]["remaining_seconds"], 0)
 
     async def test_messages_after_the_end_date_stay_for_a_later_run(self):
         dates = {day: datetime(2026, 9, day, 12, tzinfo=timezone.utc) for day in range(1, 7)}

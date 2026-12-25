@@ -497,6 +497,8 @@ class DownloadCoordinator:
         )
         self.is_running = False
         self.start_time: Optional[datetime] = None
+        # Files counted before the download; 0 when unknown or no longer needed.
+        self.expected_files = 0
         self.session_stats = {
             "files_queued": 0,
             "files_completed": 0,
@@ -601,11 +603,12 @@ class DownloadCoordinator:
         queue_stats = self.queue.get_stats()
         worker_stats = self.worker_pool.get_stats()
         active_downloads = self.worker_pool.get_active_downloads()
-        total_tasks = queue_stats["total_added"]
+        total_tasks = max(self.expected_files, queue_stats["total_added"])
         completed_tasks = queue_stats["completed_tasks"]
         skipped_tasks = queue_stats["skipped_tasks"]
         failed_tasks = queue_stats["failed_tasks"]
-        pending_tasks = queue_stats["pending_tasks"]
+        not_queued_yet = total_tasks - queue_stats["total_added"]
+        pending_tasks = queue_stats["pending_tasks"] + not_queued_yet
         terminal_tasks = completed_tasks + skipped_tasks + failed_tasks
         progress_percentage = 0
         if total_tasks > 0:
