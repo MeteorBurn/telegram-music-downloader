@@ -94,6 +94,7 @@ export const api = {
   cleanup: () => post("/api/cleanup", {}, { timeout: 60000 }),
   config: () => get("/api/config"),
   saveConfig: (patch) => request("PUT", "/api/config", patch, { timeout: 30000 }),
+  channels: () => get("/api/channels", { timeout: 60000 }),
   auth: () => get("/api/auth", { timeout: 30000 }),
   authPhone: (phone) => post("/api/auth/phone", { phone }, { timeout: 60000 }),
   authCode: (code) => post("/api/auth/code", { code }, { timeout: 60000 }),

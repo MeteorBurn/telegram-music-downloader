@@ -292,6 +292,9 @@ base config), keeping only values that differ from the base. The one exception i
 `filters.date.from`: it's written to the base config. Leave the API hash field empty
 to keep the current one.
 
+**Channels.** Channel lists show the name, public `@username` (if there is one) and ID from
+Telegram. If they can't be loaded, you see the value from your settings.
+
 **Sessions.** Only one session runs at a time. While it runs, settings, cleanup and
 login changes are locked. **Stop** cancels it; the next run resumes from the saved
 safe checkpoint, so files that hadn't finished yet are picked up again.

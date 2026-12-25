@@ -9,6 +9,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from telethon import errors
+from telethon.tl.types import Channel, ChatPhotoEmpty
 
 import web_auth
 from web_auth import AuthFlowError, TelegramAuthService, mask_phone
@@ -21,6 +22,7 @@ class FakeClient:
         self.sign_in_errors = list(sign_in_errors)
         self.calls = []
         self.disconnects = 0
+        self.entities = {}
 
     def is_connected(self):
         return self.connected
@@ -41,6 +43,10 @@ class FakeClient:
             id=1, first_name="Ann", last_name="", username="ann", phone="79991234567"
         )
 
+    async def get_entity(self, channel):
+        self.calls.append(("get_entity", channel))
+        return self.entities[channel]
+
     async def send_code_request(self, phone):
         self.calls.append(("send_code_request", phone))
         return SimpleNamespace(phone_code_hash="hash1")
@@ -55,6 +61,12 @@ class FakeClient:
     async def log_out(self):
         self.authorized = False
         self.calls.append("log_out")
+
+
+def make_channel(channel_id, title, username=None):
+    return Channel(
+        id=channel_id, title=title, photo=ChatPhotoEmpty(), date=None, username=username
+    )
 
 
 class WebAuthTests(unittest.IsolatedAsyncioTestCase):
@@ -85,6 +97,33 @@ class WebAuthTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(self.client.connected)
         self.assertEqual(service.cached_status(), status)
+
+    async def test_channels_describe_and_remember_resolved_entities(self):
+        service = self.make(authorized=True)
+        self.client.entities = {
+            -1001: make_channel(1, "Private"),
+            "@public": make_channel(2, "Public", "public"),
+        }
+        configured = [-1001, "@missing", "@public"]
+        expected = [
+            {"channel": "-1001", "id": -1000000000001, "title": "Private", "username": None},
+            {"channel": "@public", "id": -1000000000002, "title": "Public", "username": "public"},
+        ]
+
+        self.assertEqual(await service.channels(configured), expected)
+        self.assertFalse(self.client.connected)
+
+        self.client.calls.clear()
+        self.assertEqual(await service.channels([-1001]), expected[:1])
+        self.assertEqual(self.client.calls, [])
+
+    async def test_channels_do_not_disturb_a_pending_login(self):
+        service = self.make()
+        await service.send_code("+79991234567")
+
+        self.assertEqual(await service.channels([-1001]), [])
+        self.assertTrue(self.client.connected)
+        self.assertEqual((await service.submit_code("12345"))["state"], "authorized")
 
     async def test_two_factor_path(self):
         service = self.make(sign_in_errors=[errors.SessionPasswordNeededError(None)])

@@ -3,8 +3,8 @@
 import { api } from "../api.js";
 import { fileName, h, icon, pathText, setText } from "../dom.js";
 import { fmtDate, fmtDateTime, fmtDay, fmtInt, fmtRelative, fmtSize, fmtSizeText, MISSING, plural } from "../format.js";
-import { isActive, session } from "../store.js";
-import { button, callout, confirmDialog, empty, linkButton, panel, skeleton, toast, withBusy } from "../ui.js";
+import { channels as channelNames, isActive, session } from "../store.js";
+import { button, callout, channelLabel, confirmDialog, empty, linkButton, panel, skeleton, toast, withBusy } from "../ui.js";
 
 const RECENT_PREVIEW = 12;
 
@@ -144,7 +144,7 @@ export function mount(root) {
       return h(
         "tr",
         null,
-        h("td", { "data-span": true }, h("div", { class: "cell-main" }, h("span", { class: "cell-title mono" }, channel.channel_id), h("span", { class: "cell-sub mono", title: channel.folder }, channel.folder))),
+        h("td", { "data-span": true }, h("div", { class: "cell-main" }, h("span", { class: "cell-title" }, channelLabel(channel.channel_id)), h("span", { class: "cell-sub mono", title: channel.folder }, channel.folder))),
         h("td", { class: "col-num", "data-label": "Files" }, fmtInt(channel.downloaded)),
         h("td", { class: "col-num", "data-label": "Size" }, fmtSizeText(channel.total_size_mb, { nonEmpty: channel.downloaded > 0 })),
         h(
@@ -212,7 +212,7 @@ export function mount(root) {
         "li",
         { class: "recent-row" },
         fileName(item.filename),
-        h("span", { class: "recent-chan mono" }, item.channel_id),
+        h("span", { class: "recent-chan" }, channelLabel(item.channel_id)),
         h("span", { class: "recent-size mono num" }, fmtSizeText(item.file_size_mb, { nonEmpty: true })),
         h("span", { class: "recent-date num", title: fmtDateTime(item.download_date) }, fmtRelative(item.download_date)),
       ),
@@ -304,9 +304,12 @@ export function mount(root) {
     renderCleanupAvailability();
   });
 
+  const unsubscribeChannels = channelNames.subscribe(render);
+
   load();
   return () => {
     disposed = true;
     unsubscribe();
+    unsubscribeChannels();
   };
 }

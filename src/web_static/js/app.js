@@ -2,7 +2,7 @@
 
 import { clear, h, icon, prefersReducedMotion, setAttr, setText } from "./dom.js";
 import { fmtDecimal, fmtInt } from "./format.js";
-import { auth, isActive, refreshAuth, session, startSessionPolling } from "./store.js";
+import { auth, isActive, refreshAuth, refreshChannels, session, startSessionPolling } from "./store.js";
 import { announce, button, callout, eqGlyph, iconButton, sessionMeta, stateBadge, transport } from "./ui.js";
 import { requestStop } from "./actions.js";
 
@@ -267,6 +267,13 @@ session.subscribe(({ status, online }) => {
 });
 
 auth.subscribe(renderAuthChip);
+
+let wasAuthorized = false;
+auth.subscribe(({ status }) => {
+  const authorized = status?.state === "authorized";
+  if (authorized && !wasAuthorized) refreshChannels();
+  wasAuthorized = authorized;
+});
 
 document.getElementById("server-host").textContent = window.location.host || "127.0.0.1";
 renderSessionChip(null);

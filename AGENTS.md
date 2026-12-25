@@ -23,7 +23,7 @@ tasks. Runtime state is per-channel JSON. User setup and options are in [README.
 | `src/web_session.py` | `WebSessionManager`: one background `SessionRunner`, start/stop, status, statistics, cleanup |
 | `src/web_logs.py` | `LogBuffer` ring buffer handler with SSE subscriber fan-out; `attach_log_buffer()` |
 | `src/web_config.py` | `WebConfigService`: masked config read, validated partial update, local/base YAML writes |
-| `src/web_auth.py` | `TelegramAuthService`: phone/code/2FA login, cancel, log out, cached status |
+| `src/web_auth.py` | `TelegramAuthService`: phone/code/2FA login, cancel, log out, cached status, channel titles/usernames/ids |
 | `src/web_static/` | Vanilla ES module frontend (`index.html`, CSS, JS, fonts); no build step |
 
 Check the responsible implementation and its callers before documenting behavior.
@@ -189,6 +189,10 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
   `TelegramNotAuthorizedError` (state `failed`, code `not_authorized`), never `input()`.
   `/api/session/start` checks auth first and returns 412. Login goes through
   `TelegramAuthService` only.
+- `GET /api/channels` returns the title, username and id of configured channels, keyed by
+  the configured value. `TelegramAuthService.channels()` resolves them once and keeps them
+  in memory; during a session or pending login only known entries are returned. Views fall
+  back to the configured value, so failures here must never block a page.
 - `WebSessionManager` runs one session at a time. Start, cleanup, config writes and auth
   changes return 409 while it is `connecting`/`running`/`stopping`. Stop cancels the task;
   the checkpoint only covers the committed prefix, so the next run resumes from it.
@@ -244,7 +248,7 @@ git diff --check
 | `tests/test_logging.py` | Shared handlers, session transcript, concurrent writes, screen-only redraw, component log messages |
 | `tests/test_web_session.py` | Single active session, non-interactive auth failure, stop/cancel, statistics |
 | `tests/test_web_config.py` | Validation errors, local-only diff writes, `filters.date.from` base rule, masked `api_hash` |
-| `tests/test_web_auth.py` | Phone/code/2FA flow and error codes with a fake client |
+| `tests/test_web_auth.py` | Phone/code/2FA flow, error codes and channel details with a fake client |
 
 Choose the smallest relevant check. Documentation-only changes need source/example
 validation, not new tests. Existing tests use temporary state and fake Telegram clients;

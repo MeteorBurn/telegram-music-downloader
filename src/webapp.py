@@ -227,6 +227,15 @@ def create_app(
         ensure_not_running()
         return await asyncio.to_thread(configs.update, data)
 
+    @app.get("/api/channels")
+    async def get_channels():
+        settings = await asyncio.to_thread(configs.read)
+        configured = settings["config"]["channels"]
+        if sessions.is_running():
+            # The session owns the Telegram connection.
+            return {"channels": auth.cached_channels(configured)}
+        return {"channels": await auth.channels(configured)}
+
     # --- authentication ------------------------------------------------------
 
     @app.get("/api/auth")

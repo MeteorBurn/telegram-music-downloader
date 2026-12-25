@@ -4,8 +4,8 @@ import { api } from "../api.js";
 import { requestStop } from "../actions.js";
 import { clear, fileName, h, icon, setAttr, setChildren, setText } from "../dom.js";
 import { fmtDate, fmtDateTime, fmtDay, fmtDecimal, fmtDuration, fmtInt, fmtRelative, fmtSize, MISSING, plural, workerIndex, workerTag } from "../format.js";
-import { applySession, isActive, refreshSession, session } from "../store.js";
-import { button, callout, empty, eqGlyph, keycap, linkButton, panel, skeleton, stateBadge, toast, transport, withBusy } from "../ui.js";
+import { applySession, channels, isActive, refreshSession, session } from "../store.js";
+import { button, callout, channelLabel, channelText, empty, eqGlyph, keycap, linkButton, panel, skeleton, stateBadge, toast, transport, withBusy } from "../ui.js";
 
 const BAR_COUNT = 96;
 const DANCE_BARS = 5;
@@ -418,7 +418,7 @@ export function mount(root) {
         const position = total ? `${Math.min(done + 1, total)} / ${total}` : "";
         setContext([
           "Scanning",
-          { key: status.current_channel, node: () => h("span", { class: "mono" }, status.current_channel) },
+          { key: channelText(status.current_channel), node: () => channelLabel(status.current_channel) },
           { key: position, node: () => (position ? keycap(position) : "") },
         ]);
       } else if (total && done >= total) {
@@ -627,7 +627,7 @@ export function mount(root) {
         "div",
         { class: "chan" },
         h("span", { class: "chan-glyph", "data-tone": "ok" }, icon("check-bold", { size: "0.875rem" })),
-        h("div", { class: "chan-main" }, h("span", { class: "chan-title" }, item.channel_title || item.channel_name), h("span", { class: "chan-id mono" }, item.channel_name), !active && resumeLines(item.channel_name)),
+        h("div", { class: "chan-main" }, h("span", { class: "chan-title" }, channels.get().has(String(item.channel_name)) ? channelLabel(item.channel_name) : `${item.channel_title || ""} (${item.channel_name})`.trim()), !active && resumeLines(item.channel_name)),
         h("div", { class: "chan-stats" }, stat(item.files_queued, "queued"), stat(item.files_found, "found"), stat(item.messages_processed, "messages")),
       ),
     );
@@ -637,7 +637,7 @@ export function mount(root) {
           "div",
           { class: "chan" },
           h("span", { class: "chan-glyph", "data-tone": "ok" }, eqGlyph(status.state === "running")),
-          h("div", { class: "chan-main" }, h("span", { class: "chan-title mono" }, current), h("span", { class: "chan-id" }, "Reading messages")),
+          h("div", { class: "chan-main" }, h("span", { class: "chan-title" }, channelLabel(current)), h("span", { class: "chan-id" }, "Reading messages")),
           h("span", { class: "chan-state", "data-tone": "ok" }, "Scanning"),
         ),
       );
@@ -651,7 +651,7 @@ export function mount(root) {
           h(
             "div",
             { class: "chan-main" },
-            h("span", { class: "chan-title mono" }, partial),
+            h("span", { class: "chan-title" }, channelLabel(partial)),
             h("span", { class: "chan-id" }, "Partially scanned"),
             resumeLines(partial),
           ),
@@ -717,7 +717,7 @@ export function mount(root) {
           "div",
           { class: "chan" },
           h("span", { class: "chan-glyph chan-order", "data-tone": "muted" }, index + 1),
-          h("div", { class: "chan-main" }, h("span", { class: "chan-title mono" }, channel), resumeLines(channel)),
+          h("div", { class: "chan-main" }, h("span", { class: "chan-title" }, channelLabel(channel)), resumeLines(channel)),
         ),
       ),
     );
@@ -819,6 +819,10 @@ export function mount(root) {
     wasActive = active;
     render(state);
   });
+  const unsubscribeChannels = channels.subscribe(() => {
+    channelsSignature = null;
+    render(session.get());
+  });
   render(session.get());
   loadResumePoints();
   api
@@ -836,5 +840,6 @@ export function mount(root) {
   return () => {
     disposed = true;
     unsubscribe();
+    unsubscribeChannels();
   };
 }

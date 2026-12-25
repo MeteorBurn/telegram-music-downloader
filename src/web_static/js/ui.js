@@ -1,9 +1,28 @@
 // Primitive builders (DESIGN.md section 5), toasts and dialogs.
 
 import { h, icon } from "./dom.js";
+import { channels } from "./store.js";
 
 let sequence = 0;
 export const uid = (prefix = "id") => `${prefix}-${++sequence}`;
+
+/** Plain-text form of channelLabel(): "Title @username (id)", or the value as configured. */
+export function channelText(channel) {
+  const info = channels.get().get(String(channel));
+  return info ? [info.title, info.username && `@${info.username}`, `(${info.id})`].filter(Boolean).join(" ") : String(channel);
+}
+
+export function channelLabel(channel) {
+  const info = channels.get().get(String(channel));
+  if (!info) return h("span", { class: "mono", title: channel }, channel);
+  return h(
+    "span",
+    { class: "chan-label", title: channelText(channel) },
+    h("span", { class: "chan-name" }, info.title),
+    info.username && h("span", { class: "chan-tag mono" }, `@${info.username}`),
+    h("span", { class: "chan-num mono" }, `(${info.id})`),
+  );
+}
 
 export const SESSION_STATES = {
   idle: { label: "Idle", tone: "muted", glyph: "circle" },

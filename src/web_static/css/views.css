@@ -293,6 +293,34 @@
   font-weight: 550;
 }
 
+/* A long name is shortened first, so the tag and the id stay readable. */
+.chan-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4em;
+  max-inline-size: 100%;
+  vertical-align: bottom;
+}
+
+.chan-name {
+  overflow: hidden;
+  min-inline-size: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chan-tag {
+  flex: none;
+  color: var(--text-2);
+  font-weight: 400;
+}
+
+.chan-num {
+  flex: none;
+  color: var(--text-3);
+  font-weight: 400;
+}
+
 .chan-id {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -537,6 +565,9 @@
 }
 
 .cell-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-1);
   font-weight: 550;
 }
@@ -578,7 +609,7 @@
 
 .recent-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 11rem) 5.5rem 8rem;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 17rem) 5.5rem 8rem;
   align-items: center;
   gap: var(--space-4);
   min-block-size: var(--control-md);
@@ -605,6 +636,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-2);
+}
+
+/* Too narrow for one line: the tag and the id wrap under the name. */
+.recent-chan .chan-label {
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding-block: var(--space-1);
+  line-height: 1.4;
 }
 
 .recent-size,

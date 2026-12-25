@@ -6,7 +6,7 @@ from config import ConfigLoader
 from logger import get_logger
 
 try:
-    from telethon import TelegramClient
+    from telethon import TelegramClient, utils
     from telethon.errors import (
         FloodWaitError,
         PasswordHashInvalidError,
@@ -94,6 +94,7 @@ class TelegramAuthService:
         self._phone_code_hash: Optional[str] = None
         self._user: Optional[Dict[str, Any]] = None
         self._cached: Optional[Dict[str, Any]] = None
+        self._channels: Dict[str, Dict[str, Any]] = {}
 
     def cached_status(self) -> Optional[Dict[str, Any]]:
         return self._cached
@@ -114,6 +115,33 @@ class TelegramAuthService:
                 return self._remember()
             except Exception as exc:
                 await self._fail(exc)
+
+    def cached_channels(self, configured: list) -> list:
+        """Known details of the configured channels; unresolved ones are left out."""
+        return [
+            self._channels[str(channel)]
+            for channel in configured
+            if str(channel) in self._channels
+        ]
+
+    async def channels(self, configured: list) -> list:
+        """Resolve titles, usernames and ids that are not known yet; never raises."""
+        async with self._lock:
+            missing = [item for item in configured if str(item) not in self._channels]
+            # A pending login owns the client, so leave its connection alone.
+            if missing and self._state not in ("code_sent", "password_needed"):
+                try:
+                    client = await self._connected_client()
+                    if await client.is_user_authorized():
+                        for channel in missing:
+                            await self._resolve_channel(client, channel)
+                except Exception as exc:
+                    self._logger.warning(
+                        f"[CHANNEL] Channel names are unavailable: {type(exc).__name__}"
+                    )
+                finally:
+                    await self._disconnect()
+        return self.cached_channels(configured)
 
     async def send_code(self, phone: str) -> Dict[str, Any]:
         cleaned = re.sub(r"[\s\-()]", "", phone or "")
@@ -204,6 +232,29 @@ class TelegramAuthService:
         if not self._client.is_connected():
             await self._client.connect()
         return self._client
+
+    async def _resolve_channel(self, client: Any, channel: Any) -> None:
+        try:
+            entity = await client.get_entity(channel)
+        except FloodWaitError:
+            raise
+        except Exception as exc:
+            self._logger.warning(
+                f"[CHANNEL] Could not resolve {channel}: {type(exc).__name__}"
+            )
+            return
+        # Channels with several usernames list them separately.
+        usernames = [getattr(entity, "username", None)] + [
+            item.username
+            for item in getattr(entity, "usernames", None) or []
+            if item.active
+        ]
+        self._channels[str(channel)] = {
+            "channel": str(channel),
+            "id": utils.get_peer_id(entity),
+            "title": utils.get_display_name(entity),
+            "username": next(filter(None, usernames), None),
+        }
 
     async def _disconnect(self) -> None:
         client, self._client = self._client, None

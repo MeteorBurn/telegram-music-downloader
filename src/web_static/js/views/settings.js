@@ -3,8 +3,8 @@
 import { api } from "../api.js";
 import { h, icon, pathText, setAttr, setText } from "../dom.js";
 import { plural } from "../format.js";
-import { isActive, session } from "../store.js";
-import { button, callout, iconButton, keycap, segmented, skeleton, switchControl, toast, uid, withBusy } from "../ui.js";
+import { channels, isActive, refreshChannels, session } from "../store.js";
+import { button, callout, channelLabel, iconButton, keycap, segmented, skeleton, switchControl, toast, uid, withBusy } from "../ui.js";
 
 const FORMAT_SUGGESTIONS = [".flac", ".wav", ".aiff", ".aif", ".m4a", ".dsf", ".ape", ".wv", ".mp3"];
 const TEMPLATE_TOKENS = ["original_name", "message_id", "publish_date", "download_date", "artist", "title", "duration", "file_size", "mime_type"];
@@ -653,7 +653,7 @@ export function mount(root) {
             "li",
             { class: "list-row", "data-invalid": form.rowErrors[index] ? "true" : null, title: form.rowErrors[index] },
             h("span", { class: "list-index mono num" }, index + 1),
-            h("span", { class: "list-value mono" }, String(value)),
+            h("span", { class: "list-value" }, channelLabel(String(value))),
             h(
               "span",
               { class: "list-actions" },
@@ -891,6 +891,7 @@ export function mount(root) {
     await withBusy(saveButton, async () => {
       try {
         const data = await api.saveConfig(buildPayload(dirty));
+        if (dirty.includes("channels")) refreshChannels();
         if (disposed) {
           adopt(data);
           return;
@@ -953,6 +954,9 @@ export function mount(root) {
   const unsubscribe = session.subscribe(() => {
     if (form.loaded && rows.length) sync();
   });
+  const unsubscribeChannels = channels.subscribe(() => {
+    rows.find((row) => row.paths.includes("channels"))?.control.rerender?.();
+  });
   if (form.loaded) build();
   else load();
 
@@ -961,6 +965,7 @@ export function mount(root) {
     observer?.disconnect();
     endObserver?.disconnect();
     unsubscribe();
+    unsubscribeChannels();
     document.removeEventListener("keydown", onKey);
   };
 }

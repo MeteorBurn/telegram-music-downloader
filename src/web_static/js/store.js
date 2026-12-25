@@ -92,3 +92,15 @@ export function refreshAuth() {
 export function applyAuth(status) {
   auth.set({ status, loaded: true, error: null });
 }
+
+/** Telegram title, @username and id of the configured channels, by configured value. */
+export const channels = createStore(new Map());
+
+export function refreshChannels() {
+  return api
+    .channels()
+    .then((data) => channels.set(new Map((data?.channels ?? []).map((item) => [item.channel, item]))))
+    .catch(() => {
+      // Names are context only: the views fall back to the configured value.
+    });
+}
