@@ -479,7 +479,7 @@ such as statistics and summaries can still appear in the terminal.
 | **Nothing downloads** | Check channel access, the date/format/size filters, and the saved checkpoint |
 | **Fewer files than the limit** | The limit counts queued files; check the log for skips, failures and duration rejections |
 | **Could not determine duration** | Make sure `ffprobe` is on `PATH`, then read its error in the log |
-| **Flood or timeout errors** | Lower the worker count or attempt rate; check `[BLACKLIST]` entries |
+| **Flood or timeout errors** | They are transient and never blacklist a file; each download gets up to three attempts. Lower the worker count or attempt rate if they persist |
 | **Files still missing after cleanup** | Cleanup updates records, but does not rescan older messages |
 | **Access denied on `.json` state files (Windows)** | Your account needs Modify permission on the output folder. This can happen after reinstalling Windows or running the app as administrator |
 | **Web UI port already in use** | Another app uses it; start with `--web --port N` |
