@@ -11,7 +11,12 @@ from runtime import (
     create_download_monitor,
 )
 from state import TrackerManager
-from telegram import DownloadConnections, create_client, create_message_parser
+from telegram import (
+    DownloadConnections,
+    ScanError,
+    create_client,
+    create_message_parser,
+)
 
 
 class SessionManager:
@@ -189,8 +194,12 @@ class SessionRunner:
         await self.download_coordinator.start()
 
         try:
-            files_queued_total = 0
+            unfinished_channels = []
             for channel_name, entity in entities:
+                # Not summed from the results: a broken scan returns none.
+                files_queued_total = self.download_coordinator.session_stats[
+                    "files_queued"
+                ]
                 if max_files > 0 and files_queued_total >= max_files:
                     self.logger.info(
                         f"[SESSION] Overall file limit reached ({max_files}), stopping"
@@ -201,19 +210,22 @@ class SessionRunner:
                     max_files - files_queued_total if max_files > 0 else 0
                 )
                 self.current_channel = channel_name
-                channel_result = await self.channel_processor.process_channel(
-                    channel_name, entity, remaining_for_channel
-                )
+                try:
+                    channel_result = await self.channel_processor.process_channel(
+                        channel_name, entity, remaining_for_channel
+                    )
+                except ScanError as exc:
+                    unfinished_channels.append(f"{entity.title} ({channel_name}): {exc}")
+                    continue
                 session_results["channels_details"].append(channel_result)
                 session_results["channels_processed"] += 1
                 session_results["total_files_found"] += channel_result["files_found"]
                 session_results["total_messages_processed"] += channel_result[
                     "messages_processed"
                 ]
-                files_queued_total += channel_result["files_queued"]
 
             self.logger.info(
-                "[SESSION] All channels scanned, waiting for downloads to complete..."
+                "[SESSION] Scanning finished, waiting for downloads to complete..."
             )
             await self.download_coordinator.wait_completion()
             final_summary = self.download_coordinator.get_session_summary()
@@ -224,6 +236,10 @@ class SessionRunner:
                     "total_files_skipped": final_summary["files_skipped"],
                 }
             )
+            if unfinished_channels:
+                raise ScanError(
+                    f"Channels not fully scanned: {'; '.join(unfinished_channels)}"
+                )
             return session_results
         finally:
             self.current_channel = None

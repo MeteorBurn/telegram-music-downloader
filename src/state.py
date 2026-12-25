@@ -296,6 +296,13 @@ class FileTracker:
                 return {**file_info, "file_hash": file_hash}
         return None
 
+    def get_downloaded_file_by_path(self, file_path: Path) -> Optional[Dict[str, Any]]:
+        # Newest first: earlier versions could register two tracks at one path.
+        for file_info in reversed(self.downloaded_files.values()):
+            if Path(file_info["file_path"]) == file_path:
+                return file_info
+        return None
+
     def should_skip_file(self, payload: Any) -> tuple[bool, str]:
         request = DownloadRequest.from_payload(payload)
         message_id = request.message_id

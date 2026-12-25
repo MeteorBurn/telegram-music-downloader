@@ -170,7 +170,7 @@ logging:
 | **Type** | `audio` accepts audio MIME types; `document` accepts other Telegram document attachments |
 | **Format** | Use extensions such as `.flac` or `.mp3`; matching ignores case |
 | **Size** | Set `min_mb` and `max_mb`; values use MiB, shown as MB in the app |
-| **Date** | Use quoted dates like `"2026-01-01"`; `null` removes a bound. `from` only applies to a channel's first scan; later runs resume from its checkpoint |
+| **Date** | Use quoted dates like `"2026-01-01"`; `null` removes a bound. `from` only applies to a channel's first scan; later runs resume from its checkpoint. Scanning stops at the first message after `to`; if you move or remove `to`, the next run continues from there |
 | **Duration** | Set `min_sec` and `max_sec`; both `null` disables the check |
 
 Size and duration bounds include their endpoints. An empty type or format list
@@ -386,8 +386,10 @@ reasons and ambiguity warnings. Existing library files are not renamed automatic
 > exists, the new file is downloaded and compared by content. Identical files are
 > skipped and the new copy is removed; different content or a comparison error keeps
 > the new file under its generated name. Already-tracked messages and existing generated
-> paths can still skip downloading. Keep `{message_id}` in the template to distinguish
-> generated paths.
+> paths can still skip downloading. Without `{message_id}` in the template, two tracks can
+> get the same generated name. If their sizes differ or they download at the same time,
+> the second one is saved with `__<message_id>` added. If the size is the same, it is
+> skipped. Keep `{message_id}` in the template to avoid this.
 
 ---
 
@@ -418,6 +420,8 @@ Keep your output path and channel identifiers consistent between runs.
 Run the same command again. Scanning continues after the saved checkpoint: the last
 message through which all earlier messages have finished processing. That includes
 skipped messages and ordinary failures, so those may not be tried again on the next run.
+A lost connection, a full disk or a missing download folder is different: the session
+stops, and the next run starts again from the first file that was not saved.
 You don't need to update `filters.date.from` between runs: once a channel has a
 checkpoint, the start date is ignored for it.
 
@@ -444,10 +448,16 @@ records will be removed and asks you to confirm.
   after the transfer matches the size Telegram reported, so an interrupted download
   never leaves a broken file under a real track name.
 - A file that already exists is accepted by its path unless it is shorter than the
-  expected size, in which case it is downloaded again. Transfers restart from the
-  beginning; there is no partial resume.
-- Ordinary download failures allow up to three attempts. Failures are not blacklisted,
-  so a temporary network or rate-limit error does not lose the track permanently.
+  expected size, in which case it is downloaded again. A file saved for another message
+  with a different size is never replaced. Transfers restart from the beginning; there is
+  no partial resume.
+- Each file gets up to three attempts. Failures are not blacklisted.
+- If the network, your Telegram login or the disk is the problem, the app waits 10 seconds
+  before each new attempt. If that does not help, the session stops with the reason, and
+  the next run downloads those files.
+- If a channel cannot be read to the end, the app still scans the other channels and
+  finishes their downloads. The session then ends with an error that names the channel.
+  The next run continues it from its checkpoint.
 - If a state file is damaged, the session stops with an error that names the file, and
   the file is left unchanged. Repair it or restore a backup; removing it loses the
   progress it holds.
@@ -488,7 +498,9 @@ such as statistics and summaries can still appear in the terminal.
 | **Nothing downloads** | Check channel access, the date/format/size filters, and the saved checkpoint |
 | **Fewer files than the limit** | The limit counts queued files; check the log for skips, failures and duration rejections |
 | **Could not determine duration** | Make sure `ffprobe` is on `PATH`, then read its error in the log |
-| **Flood or timeout errors** | They are transient and never blacklist a file; each download gets up to three attempts. Lower the worker count or attempt rate if they persist |
+| **The session stopped with `[CRITICAL]`** | Read the reason: usually no connection, a full disk or a missing download folder. Fix it and start again: the next run continues from the first file that was not saved |
+| **Flood waits or no reply from Telegram** | They never blacklist a file. After three attempts the session stops, and the next run continues from the same file. Lower the worker count or attempt rate if they persist |
+| **Channels not fully scanned** | Telegram returned an error while the channel was being read. Start again to continue from the checkpoint |
 | **Files still missing after cleanup** | Cleanup updates records, but does not rescan older messages |
 | **Access denied on `.json` state files (Windows)** | Your account needs Modify permission on the output folder. This can happen after reinstalling Windows or running the app as administrator |
 | **Web UI port already in use** | Another app uses it; start with `--web --port N` |

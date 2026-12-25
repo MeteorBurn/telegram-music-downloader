@@ -44,12 +44,13 @@ class FakeConfig:
 
 
 class FakeRunner:
-    def __init__(self, config_path, block=False, auth_error=False):
+    def __init__(self, config_path, block=False, auth_error=False, fail=False):
         self.config_path = config_path
         self.config = FakeConfig()
         self.logger = get_logger()
         self.block = block
         self.auth_error = auth_error
+        self.fail = fail
         self.download_coordinator = None
         self.current_channel = None
         self.session_results = None
@@ -81,6 +82,8 @@ class FakeRunner:
         self.scanning.set()
         if self.block:
             await self.release.wait()
+        if self.fail:
+            raise RuntimeError("disk is full")
         self.download_coordinator.is_running = False
         self.current_channel = None
         self.session_results["total_files_downloaded"] = 2
@@ -199,6 +202,16 @@ class WebSessionManagerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(SessionIdleError):
             await manager.stop()
         await manager.shutdown()
+
+    async def test_failed_session_keeps_its_numbers(self):
+        manager = self._manager(fail=True)
+        await manager.start()
+        await self._wait_task(manager)
+
+        status = manager.status()
+        self.assertEqual(status["state"], "failed")
+        self.assertEqual(status["error"], {"code": "error", "message": "disk is full"})
+        self.assertEqual(status["summary"]["files_completed"], 2)
 
     async def test_not_authorized_session_fails_with_code(self):
         manager = self._manager(auth_error=True)

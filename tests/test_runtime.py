@@ -1,8 +1,10 @@
 import asyncio
 import copy
+import errno
 import logging
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import nullcontext
 from datetime import datetime, timezone
@@ -11,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from telethon.errors import FloodError, FloodWaitError
+from telethon.tl.types import DocumentAttributeFilename
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -19,12 +22,18 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 
+from app import SessionRunner
 from channels import ChannelProcessor, MediaFilter
 from download import TelegramDownloader
 from models import DownloadOutcome, DownloadRequest
 from runtime import DownloadCoordinator, DownloadQueue, DownloadTask, RateLimiter
 from state import FileTracker, MessageTracker, TrackerManager
-from telegram import DownloadConnections, TelegramDocumentLocator
+from telegram import (
+    DownloadConnections,
+    MessageParser,
+    ScanError,
+    TelegramDocumentLocator,
+)
 
 
 class FakeParser:
@@ -842,7 +851,7 @@ class DownloadIntegrityTests(unittest.IsolatedAsyncioTestCase):
 
             result = await downloader.download_media_file(build_media_info(201))
 
-            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["status"], "critical")
             self.assertIn("connection reset", result["reason"])
             self.assertFalse((Path(temp_dir) / "track_201__201.mp3").exists())
             self.assertEqual(self._leftover_part_files(temp_dir), [])
@@ -891,10 +900,93 @@ class DownloadIntegrityTests(unittest.IsolatedAsyncioTestCase):
             should_skip, _reason = tracker.should_skip_file(request)
             self.assertFalse(should_skip)
 
+    async def test_same_name_never_replaces_another_track(self):
+        contents = {1: b"first-track", 2: b"second-track-is-longer", 3: b"third"}
+        modes = ("together", "while the first is registered", "one by one")
+        cases = [(mode, normalize) for mode in modes for normalize in (False, True)]
+        for mode, normalize in cases:
+            with (
+                self.subTest(mode, normalize=normalize),
+                tempfile.TemporaryDirectory() as temp_dir,
+            ):
+                all_started = asyncio.Event()
+                started = []
+
+                class Client:
+                    async def download_media(self, message_id, file: str):
+                        started.append(message_id)
+                        if len(started) == len(contents):
+                            all_started.set()
+                        if mode == "together":
+                            await all_started.wait()
+                        Path(file).write_bytes(contents[message_id])
+                        return file
+
+                tracker = FileTracker(
+                    str(Path(temp_dir) / "download_state.json"), "test-channel"
+                )
+                downloader = self._build_downloader(Client(), temp_dir, tracker)
+                downloader.config.normalize_track_names = normalize
+                downloader.naming_template = "{original_name}"
+                downloader._get_message_by_id = lambda payload: asyncio.sleep(
+                    0,
+                    result=SimpleNamespace(
+                        media=SimpleNamespace(document=payload.message_id)
+                    ),
+                )
+
+                def download(message_id):
+                    # Normalization gives the first track the name the others start with.
+                    name = "Artist_-_Track" if message_id == 1 and normalize else "Artist - Track"
+                    return downloader.download_media_file(
+                        {
+                            **build_media_info(message_id),
+                            "filename": f"{name}.mp3",
+                            "file_size": len(contents[message_id]),
+                        }
+                    )
+
+                if mode == "together":
+                    results = await asyncio.gather(*map(download, contents))
+                elif mode == "one by one":
+                    results = [await download(message_id) for message_id in contents]
+                else:
+                    hash_file = tracker._calculate_file_hash
+                    hashing, release = threading.Event(), threading.Event()
+
+                    def hash_first_slowly(file_path):
+                        if Path(file_path).read_bytes() == contents[1]:
+                            hashing.set()
+                            release.wait(5)
+                        return hash_file(file_path)
+
+                    tracker._calculate_file_hash = hash_first_slowly
+                    first = asyncio.create_task(download(1))
+                    await asyncio.to_thread(hashing.wait, 5)
+                    results = [await download(2), await download(3)]
+                    release.set()
+                    results.insert(0, await first)
+
+                self.assertEqual([r["status"] for r in results], ["success"] * 3)
+                for message_id, result in zip(contents, results):
+                    self.assertEqual(
+                        Path(result["file_path"]).read_bytes(), contents[message_id]
+                    )
+                    self.assertEqual(
+                        tracker.get_downloaded_file_by_message(message_id)["file_path"],
+                        result["file_path"],
+                    )
+                self.assertEqual(self._leftover_part_files(temp_dir), [])
+
 
 class FakeSender:
-    def __init__(self):
+    def __init__(self, client):
+        self.client = client
         self.disconnected = False
+
+    def send(self, request, ordered=False):
+        self.client.used_senders.append(self)
+        return asyncio.ensure_future(self.client.reply(request))
 
     async def disconnect(self):
         self.disconnected = True
@@ -911,11 +1003,13 @@ class FakeTransferClient:
         self.used_senders = []
 
     async def _create_exported_sender(self, _dc_id):
-        self.senders.append(FakeSender())
+        self.senders.append(FakeSender(self))
         return self.senders[-1]
 
     async def _call(self, sender, request, flood_sleep_threshold=None):
-        self.used_senders.append(sender)
+        return await sender.send(request, ordered=False)
+
+    async def reply(self, request):
         await asyncio.sleep(0)
         if self.errors:
             raise self.errors.pop(0)
@@ -987,6 +1081,40 @@ class DownloadConnectionsTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(client.senders[0].disconnected)
         self.assertEqual(len(client.senders), 2)
+
+    async def test_silent_telegram_is_reported_as_a_connection_error(self):
+        async def never(*_args):
+            await asyncio.Event().wait()
+
+        async def download(client):
+            with patch.object(DownloadConnections, "REPLY_TIMEOUT", 0.05):
+                await asyncio.wait_for(
+                    DownloadConnections(client).download_media(
+                        self.document(), self.path("a")
+                    ),
+                    timeout=2,
+                )
+
+        silent_reply = FakeTransferClient(self.payload)
+        silent_reply.reply = never
+        silent_connect = FakeTransferClient(self.payload)
+        silent_connect._create_exported_sender = never
+        for client in (silent_reply, silent_connect):
+            with self.assertRaisesRegex(ConnectionError, "did not reply"):
+                await download(client)
+        self.assertTrue(silent_reply.senders[0].disconnected)
+
+        # Telethon sleeps through short flood waits inside _call.
+        flooded = FakeTransferClient(self.payload)
+        answer = flooded._call
+
+        async def call_after_flood_wait(*args, **kwargs):
+            await asyncio.sleep(0.1)
+            return await answer(*args, **kwargs)
+
+        flooded._call = call_after_flood_wait
+        await download(flooded)
+        self.assertEqual(Path(self.path("a")).read_bytes(), self.payload)
 
 
 class DownloadQueueTests(unittest.IsolatedAsyncioTestCase):
@@ -1073,6 +1201,268 @@ class RateLimiterTests(unittest.IsolatedAsyncioTestCase):
     async def test_rate_limiter_acquire_is_non_blocking_with_large_burst(self):
         limiter = RateLimiter(requests_per_second=1000.0, burst_size=10)
         await asyncio.wait_for(limiter.acquire("worker-test"), timeout=0.5)
+
+    async def test_skipped_files_do_not_use_up_the_rate_limit(self):
+        config = FakeConfig(workers=1)
+        config.get_requests_per_second = lambda: 2.0
+        config.get_burst_size = lambda: 1
+        message_ids = range(1, 21)
+        coordinator = DownloadCoordinator(
+            FakeDownloader(outcomes=dict.fromkeys(message_ids, "skipped")), config
+        )
+        real_sleep = asyncio.sleep
+        waits = []
+
+        async def fake_sleep(seconds):
+            waits.append(seconds)
+            await real_sleep(0)
+
+        with patch("runtime.asyncio.sleep", fake_sleep):
+            await coordinator.start()
+            for message_id in message_ids:
+                await coordinator.add_download_task(build_media_info(message_id))
+            await asyncio.wait_for(coordinator.wait_completion(), timeout=2.0)
+            await coordinator.stop()
+
+        self.assertEqual(coordinator.get_session_summary()["files_skipped"], 20)
+        self.assertEqual(waits, [])
+
+        # A token returned while another worker waits for one is not lost.
+        limiter = RateLimiter(requests_per_second=2.0, burst_size=1)
+        await limiter.acquire()
+
+        async def refund_while_waiting(_seconds):
+            limiter.refund()
+
+        with patch("runtime.asyncio.sleep", refund_while_waiting):
+            await limiter.acquire()
+        self.assertEqual(limiter.tokens, 1)
+
+
+class FakeSessionConfig(FakeConfig, FakeDownloadConfig):
+    def __init__(self, download_dir: str, channels, queue_size: int = 50):
+        FakeConfig.__init__(self)
+        FakeDownloadConfig.__init__(self, download_dir, normalize_track_names=False)
+        self.channels = channels
+        self.queue_size = queue_size
+        self.max_files = 0
+        self.date_to = None
+
+    def get_channels(self):
+        return self.channels
+
+    def get_max_files_per_run(self) -> int:
+        return self.max_files
+
+    def get_message_timeout(self) -> float:
+        return 0
+
+    def get_max_queue_size(self) -> int:
+        return self.queue_size
+
+    def get_date_filter(self):
+        return {"from": None, "to": self.date_to}
+
+
+class FakeTelegram:
+    """Serves channel scans and file transfers, one audio file per message."""
+
+    def __init__(self, channels, scan_errors=None, transfer_errors=None):
+        self.channels = channels
+        self.scan_errors = scan_errors or {}
+        self.transfer_errors = transfer_errors or {}
+        self.last_scanned_id = None
+        self.attempts = {}
+
+    async def get_entity(self, channel):
+        return SimpleNamespace(id=1, title=f"Title {channel}")
+
+    async def iter_messages(self, entity, reverse=False, min_id=0, **_kwargs):
+        if not reverse:
+            return
+        channel = entity.title.removeprefix("Title ")
+        for message_id, date in self.channels[channel].items():
+            if message_id > min_id:
+                self.last_scanned_id = message_id
+                yield self._build_message(message_id, date)
+        if channel in self.scan_errors:
+            raise self.scan_errors[channel]
+
+    @staticmethod
+    def _build_message(message_id, date):
+        document = SimpleNamespace(
+            id=message_id,
+            access_hash=1,
+            file_reference=b"ref",
+            dc_id=2,
+            size=len(DOWNLOAD_PAYLOAD),
+            mime_type="audio/mpeg",
+            attributes=[DocumentAttributeFilename(f"track_{message_id}.mp3")],
+        )
+        media = SimpleNamespace(document=document)
+        return SimpleNamespace(id=message_id, date=date, media=media)
+
+    async def download_media(self, document, file: str):
+        self.attempts[document.id] = self.attempts.get(document.id, 0) + 1
+        await asyncio.sleep(0)  # The scan refills the queue during a transfer.
+        errors = self.transfer_errors.get(document.id)
+        if isinstance(errors, list):
+            error = errors.pop(0) if errors else None
+        else:
+            error = errors
+        if error:
+            raise error
+        # Distinct content: the registry is keyed by the file hash.
+        payload = document.id.to_bytes(len(DOWNLOAD_PAYLOAD), "big")
+        Path(file).write_bytes(payload)
+        return file
+
+
+class DownloadSessionTests(unittest.IsolatedAsyncioTestCase):
+    """Whole sessions: real scan, queue, workers, downloader and state files."""
+
+    MESSAGE_DATE = datetime(2026, 9, 16, 12, tzinfo=timezone.utc)
+
+    def setUp(self):
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.output_dir = Path(temp_dir.name)
+        self.waits = []
+        real_sleep = asyncio.sleep
+
+        async def fake_sleep(seconds):
+            if seconds:
+                self.waits.append(seconds)
+            await real_sleep(0)
+
+        sleep_patch = patch("runtime.asyncio.sleep", fake_sleep)
+        sleep_patch.start()
+        self.addCleanup(sleep_patch.stop)
+
+    def _messages(self, count):
+        return dict.fromkeys(range(1, count + 1), self.MESSAGE_DATE)
+
+    def _build_runner(self, telegram, output_dir=None, queue_size=50):
+        config = FakeSessionConfig(
+            str(output_dir or self.output_dir), list(telegram.channels), queue_size
+        )
+        runner = SessionRunner.__new__(SessionRunner)
+        runner.config = config
+        runner.logger = logging.getLogger("telegram_music_downloader")
+        runner.tracker_manager = TrackerManager(config.get_download_dir())
+        runner.parser = MessageParser(telegram, config)
+        runner.downloader = TelegramDownloader(telegram, config)
+        runner.download_coordinator = DownloadCoordinator(runner.downloader, config)
+        runner.channel_processor = ChannelProcessor(
+            runner.parser,
+            MediaFilter(config),
+            runner.tracker_manager,
+            runner.download_coordinator,
+            runner.logger,
+        )
+        return runner
+
+    @staticmethod
+    async def _run(runner):
+        return await asyncio.wait_for(runner.run_download_session(), timeout=5)
+
+    @staticmethod
+    def _checkpoint(runner, channel="@a"):
+        # Read from disk, as the next run does.
+        manager = TrackerManager(runner.config.get_download_dir())
+        tracker, _ = manager.get_or_create_trackers(f"Title {channel}", channel)
+        return tracker.get_last_processed_id()
+
+    async def test_session_errors_stop_before_the_first_lost_message(self):
+        cases = [
+            ("network", ConnectionError("Telegram is unreachable"), 3),
+            ("full disk", OSError(errno.ENOSPC, "No space left on device"), 3),
+            ("drive", OSError(errno.ENOENT, "The drive is gone"), 3),
+            ("last file", ConnectionError("Telegram is unreachable"), 20),
+        ]
+        for name, error, first_lost in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as output_dir:
+                self.waits.clear()
+                telegram = FakeTelegram(
+                    {"@a": self._messages(20)},
+                    transfer_errors=dict.fromkeys(range(first_lost, 21), error),
+                )
+                runner = self._build_runner(telegram, output_dir, queue_size=2)
+                if name == "drive":
+                    runner.downloader.download_dir = Path(output_dir) / "unplugged"
+
+                with self.assertRaisesRegex(RuntimeError, error.args[-1]):
+                    await self._run(runner)
+
+                self.assertEqual(self._checkpoint(runner), first_lost - 1)
+                self.assertEqual(telegram.attempts[first_lost], 3)
+                self.assertEqual(self.waits[:2], [10, 10])
+                if first_lost == 20:
+                    self.assertEqual(len(self.waits), 2)
+                else:
+                    self.assertLess(telegram.last_scanned_id, 20)
+
+    async def test_short_outage_during_a_scan_loses_nothing(self):
+        telegram = FakeTelegram(
+            {"@a": self._messages(8)},
+            transfer_errors={3: [ConnectionError("reset"), ConnectionError("reset")]},
+        )
+        runner = self._build_runner(telegram, queue_size=2)
+
+        with patch.object(DownloadQueue, "RETRY_ENQUEUE_TIMEOUT", 0.05):
+            results = await self._run(runner)
+
+        self.assertEqual(results["total_files_downloaded"], 8)
+        self.assertEqual(self._checkpoint(runner), 8)
+
+    async def test_error_of_a_single_file_does_not_stop_the_session(self):
+        telegram = FakeTelegram(
+            {"@a": self._messages(8)},
+            transfer_errors={3: OSError(errno.ENAMETOOLONG, "File name too long")},
+        )
+        runner = self._build_runner(telegram)
+
+        results = await self._run(runner)
+
+        self.assertEqual(results["total_files_downloaded"], 7)
+        self.assertEqual(results["total_files_failed"], 1)
+        self.assertEqual(telegram.attempts[3], 3)
+        self.assertEqual(self.waits, [])
+        self.assertEqual(self._checkpoint(runner), 8)
+
+    async def test_broken_scan_fails_the_session_after_the_other_channels(self):
+        telegram = FakeTelegram(
+            {"@broken": self._messages(2), "@good": self._messages(5)},
+            scan_errors={"@broken": ValueError("history is unavailable")},
+        )
+        runner = self._build_runner(telegram)
+        runner.config.max_files = 5
+
+        with self.assertRaises(ScanError) as raised:
+            await self._run(runner)
+
+        self.assertIn("@broken", str(raised.exception))
+        self.assertIn("history is unavailable", str(raised.exception))
+        self.assertNotIn("@good", str(raised.exception))
+        self.assertEqual(self._checkpoint(runner, "@broken"), 2)
+        # The two files queued before the scan broke count toward the limit of five.
+        self.assertEqual(self._checkpoint(runner, "@good"), 3)
+        self.assertEqual(runner.session_results["total_files_downloaded"], 5)
+        self.assertEqual(runner.session_results["channels_processed"], 1)
+
+    async def test_messages_after_the_end_date_stay_for_a_later_run(self):
+        dates = {day: datetime(2026, 9, day, 12, tzinfo=timezone.utc) for day in range(1, 7)}
+        telegram = FakeTelegram({"@a": dates})
+        runner = self._build_runner(telegram)
+        runner.config.date_to = datetime(2026, 9, 4)
+
+        results = await self._run(runner)
+        self.assertEqual(results["total_files_downloaded"], 4)
+        self.assertEqual(self._checkpoint(runner), 4)
+
+        results = await self._run(self._build_runner(telegram))
+        self.assertEqual(results["total_files_downloaded"], 2)
+        self.assertEqual(self._checkpoint(runner), 6)
 
 
 class TelegramLocatorTests(unittest.TestCase):

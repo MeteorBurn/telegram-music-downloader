@@ -135,6 +135,7 @@ class WebSessionManager:
             attach_log_buffer(self.log_buffer)
             self._state = "failed"
             self._error = {"code": "error", "message": str(exc) or type(exc).__name__}
+            self._capture_summary(runner)
             log_exception(f"Error: {exc}", logger=self.logger)
         finally:
             if runner is not None:

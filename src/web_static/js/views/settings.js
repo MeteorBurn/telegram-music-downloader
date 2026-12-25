@@ -686,7 +686,7 @@ export function mount(root) {
       description = [
         "The start date only applies to the first scan of a channel; after that each session resumes from the channel's checkpoint. It is stored in the base config (",
         pathText(form.meta.base_path),
-        "). Messages after the end date are skipped.",
+        "). Scanning stops at the first message after the end date.",
       ];
     }
     const error = h("p", { class: "setting-error", id: ids.error, role: "alert", hidden: true });

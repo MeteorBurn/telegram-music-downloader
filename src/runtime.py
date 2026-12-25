@@ -11,9 +11,11 @@ from logger import (
     get_logger,
 )
 from models import DownloadOutcome, DownloadRequest
+from telegram import is_session_error
 
 
 TERMINAL_OUTCOMES = {"completed", "skipped", "failed", "critical"}
+SESSION_ERROR_RETRY_SECONDS = 10
 
 
 @dataclass
@@ -158,18 +160,11 @@ class DownloadQueue:
             self.logger.warning(
                 f"Task exceeded max attempts ({task.max_attempts}), marking as failed"
             )
-            task_id = self._generate_task_id(task.media_info)
-            if task_id in self._pending_tasks:
-                del self._pending_tasks[task_id]
-            self._failed_tasks.add(task_id)
-            self._stats["total_failed"] += 1
-            self._notify_task_outcome(
+            self.task_done(
                 task,
-                "failed",
-                {"status": "failed", "reason": "Task exceeded retry limit"},
+                outcome="failed",
+                result={"status": "failed", "reason": "Task exceeded retry limit"},
             )
-            self._queue.task_done()
-            self._stats["current_size"] = self._queue.qsize()
             return False
 
         task.priority += 1000
@@ -186,19 +181,11 @@ class DownloadQueue:
             return True
 
         self.logger.warning("Failed to requeue task for retry, marking as critical")
-        task_id = self._generate_task_id(task.media_info)
-        if task_id in self._pending_tasks:
-            del self._pending_tasks[task_id]
-        self._critical_tasks.add(task_id)
-        self._stats["total_critical"] += 1
-        self._record_critical_failure(task_id, "Could not requeue task for retry")
-        self._notify_task_outcome(
+        self.task_done(
             task,
-            "critical",
-            {"status": "critical", "reason": "Could not requeue task for retry"},
+            outcome="critical",
+            result={"status": "critical", "reason": "Could not requeue task for retry"},
         )
-        self._queue.task_done()
-        self._stats["current_size"] = self._queue.qsize()
         return False
 
     def _generate_task_id(self, media_info: Dict[str, Any]) -> str:
@@ -303,9 +290,13 @@ class RateLimiter:
             self.logger.debug(
                 f"Rate limit hit for worker {worker_id}, waiting {wait_time:.2f}s"
             )
-            await asyncio.sleep(wait_time)
+            # Spent before the wait, so a token refunded meanwhile is kept.
             self.tokens = 0
+            await asyncio.sleep(wait_time)
             self.last_update = time.monotonic()
+
+    def refund(self) -> None:
+        self.tokens = min(self.burst_size, self.tokens + 1)
 
 
 class DownloadWorker:
@@ -366,9 +357,19 @@ class DownloadWorker:
 
             self.current_task = task
             self.stats["last_activity"] = datetime.now()
-            await self.rate_limiter.acquire(self.worker_id)
-            result = await self._download_file(task)
-            outcome = result.terminal_outcome
+            while True:
+                await self.rate_limiter.acquire(self.worker_id)
+                result = await self._download_file(task)
+                outcome = result.terminal_outcome
+                if outcome != "critical" or task.attempts + 1 >= task.max_attempts:
+                    break
+                # Retried here because a scan keeps the queue full: requeueing would
+                # give up before a short outage ends.
+                task.attempts += 1
+                self.logger.warning(
+                    f"[{self.log_worker_id}] Retrying in {SESSION_ERROR_RETRY_SECONDS}s: {task.request.filename}"
+                )
+                await asyncio.sleep(SESSION_ERROR_RETRY_SECONDS)
 
             if outcome == "completed":
                 self.stats["tasks_completed"] += 1
@@ -379,6 +380,10 @@ class DownloadWorker:
             elif outcome == "skipped":
                 self.stats["tasks_skipped"] += 1
                 self.queue.task_done(task, outcome="skipped", result=result.to_dict())
+                self.rate_limiter.refund()
+            elif outcome == "critical":
+                self.stats["tasks_failed"] += 1
+                self.queue.task_done(task, outcome="critical", result=result.to_dict())
             else:
                 retry_success = await self.queue.retry_task(task)
                 if not retry_success:
@@ -417,7 +422,10 @@ class DownloadWorker:
         except Exception as exc:
             self.logger.error(f"[{self.log_worker_id}] [FAIL] Download error: {exc}")
             return DownloadOutcome(
-                status="failed", reason=str(exc), file_path=None, logged=True
+                status="critical" if is_session_error(exc) else "failed",
+                reason=str(exc) or type(exc).__name__,
+                file_path=None,
+                logged=True,
             )
 
     def get_stats(self) -> Dict[str, Any]:
@@ -587,6 +595,7 @@ class DownloadCoordinator:
         if not self.is_running:
             self.logger.error("[FAIL] Coordinator is not running, cannot add task")
             return False
+        self._raise_on_critical_failure()
 
         request = DownloadRequest.from_payload(media_info)
         task = DownloadTask(
@@ -610,20 +619,26 @@ class DownloadCoordinator:
 
         self.logger.info("[WAIT] Waiting for all downloads to complete...")
         while self.is_running:
-            if self.queue.has_critical_failure():
-                reason = self.queue.get_critical_failure_reason() or "unknown reason"
-                critical_message = format_critical_message(
-                    f"[CRITICAL] Stopping session due to critical failure: {reason}"
-                )
-                self.logger.critical(critical_message)
-                raise RuntimeError(reason)
+            self._raise_on_critical_failure()
             try:
                 await asyncio.wait_for(self.worker_pool.wait_completion(), timeout=0.25)
                 break
             except asyncio.TimeoutError:
                 continue
+        # The last file may have failed during the wait that ended the loop.
+        self._raise_on_critical_failure()
         self.logger.info("[WAIT] All downloads completed")
         self._update_session_stats()
+
+    def _raise_on_critical_failure(self) -> None:
+        if not self.queue.has_critical_failure():
+            return
+        reason = self.queue.get_critical_failure_reason() or "unknown reason"
+        critical_message = format_critical_message(
+            f"[CRITICAL] Stopping session due to critical failure: {reason}"
+        )
+        self.logger.critical(critical_message)
+        raise RuntimeError(reason)
 
     def _update_session_stats(self):
         queue_stats = self.queue.get_stats()

@@ -10,6 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from telethon.errors import RpcMcgetFailError
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = PROJECT_ROOT / "src"
@@ -21,7 +23,7 @@ from app import SessionManager, SessionRunner
 from channels import ChannelProcessor, MediaFilter
 from config import ConfigLoader
 from download import TelegramDownloader
-from logger import PROJECT_LOGGER_NAME, setup_logging
+from logger import PROJECT_LOGGER_NAME, SafeRotatingFileHandler, setup_logging
 from models import DownloadOutcome, DownloadRequest
 from runtime import (
     DownloadCoordinator,
@@ -37,7 +39,7 @@ from telegram import (
     DocumentAttributeFilename,
     PasswordHashInvalidError,
     PhoneCodeInvalidError,
-    RpcMcgetFailError,
+    ScanError,
     SessionPasswordNeededError,
     TelegramDocumentLocator,
     TelegramMusicClient,
@@ -544,6 +546,13 @@ class LoggingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Missing Telegram locator fields for message 11", log_content)
         self.assertIn("[FAIL] Could not retrieve message 11", log_content)
 
+    async def test_missing_log_folder_does_not_break_the_caller(self):
+        handler = SafeRotatingFileHandler(self.config_path, delay=True)
+        # A file in place of the folder fails like a drive that was unplugged.
+        handler.baseFilename = str(self.config_path / "console.log")
+        with patch.object(logging, "raiseExceptions", False):
+            handler.emit(logging.makeLogRecord({"msg": "worker error"}))
+
     async def test_async_concurrent_logging_records_every_message_without_hanging(self):
         setup_logging(ConfigLoader(str(self.config_path)))
         logger = logging.getLogger(PROJECT_LOGGER_NAME)
@@ -694,17 +703,17 @@ class LoggingMessageCoverageTests(LoggingHarness):
             ),
             self.config,
         )
-        with patch("telegram.asyncio.sleep", new=AsyncMock()) as sleep_mock:
+        with self.assertRaises(ScanError):
             async for _ in rpc_parser.parse_messages(success_entity):
                 pass
-            sleep_mock.assert_awaited()
 
         error_parser = MessageParser(
             ParserClient(iter_behaviors={"Good Channel": RuntimeError("parse fail")}),
             self.config,
         )
-        async for _ in error_parser.parse_messages(success_entity):
-            pass
+        with self.assertRaisesRegex(ScanError, "parse fail"):
+            async for _ in error_parser.parse_messages(success_entity):
+                pass
 
         stats_parser = MessageParser(
             ParserClient(iter_behaviors={"Good Channel": RuntimeError("stats fail")}),
@@ -722,8 +731,7 @@ class LoggingMessageCoverageTests(LoggingHarness):
             "Found media in message 3: track.wav (audio)",
             "Parsing messages from channel Good Channel from the beginning",
             "Parsing messages from channel Good Channel starting from date 2025-01-01",
-            "[WARN] Telegram internal issues:",
-            "[WARN] Waiting 60 seconds before retry...",
+            "[FAIL] Error parsing messages from Good Channel: Telegram is having internal issues",
             "[FAIL] Error parsing messages from Good Channel: parse fail",
             "[FAIL] Error getting channel stats: stats fail",
         )

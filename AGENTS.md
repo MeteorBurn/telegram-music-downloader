@@ -72,21 +72,31 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
   checkpoint or `offset_date` for the configured start date. Checkpoints take precedence:
   `MediaFilter` also ignores `filters.date.from` while resuming, otherwise it would skip
   new messages and move the checkpoint past them. Sessions never rewrite the date.
+  `filters.date.to` is applied here, not in `MediaFilter`: the scan ends at the first later
+  message without yielding it, so the checkpoint stays before it.
+- A scan error raises `ScanError`. `run_download_session()` continues with the other
+  channels, finishes queued downloads, fills in the totals and then raises one `ScanError`
+  naming every unfinished channel. Any other error stops the session at once.
 - `ChannelProcessor` registers messages in scan order. No media, invalid locator and
   pre-download filter rejection produce `skipped`; queued messages finish via callbacks.
 - Session limits count newly queued tasks across all channels, including tasks later
   skipped or failed. The smaller positive config/CLI limit applies; zero adds no limit.
 - Queue identity is `(channel_id, message_id)`; priority starts at message ID.
-  Normal failed downloads allow up to three attempts. A retry re-enters the bounded
-  queue through `DownloadQueue.RETRY_ENQUEUE_TIMEOUT`; keep that wait bounded, because
-  an unbounded `put` on a full queue deadlocks every worker against the scanner.
+  Every download allows up to three attempts. `is_session_error()` separates failures of
+  the network, account or disk (also a missing base download directory) from failures of
+  one file. The worker retries a session error itself after `SESSION_ERROR_RETRY_SECONDS`,
+  because requeueing into a queue the scan keeps full would fail; then the outcome is
+  `critical`. Do not add errors one file can cause on its own: they would block the
+  channel at that file for ever. An ordinary failure ends as `failed`; its retry re-enters
+  the bounded queue through `DownloadQueue.RETRY_ENQUEUE_TIMEOUT`; keep that wait bounded,
+  because an unbounded `put` on a full queue deadlocks every worker against the scanner.
   Retry accounting must balance
   queue `put`, `task_done` and `join`; retries do not increment the session file count.
-- The shared rate limiter runs before each worker download attempt. It does not limit
-  every Telethon request or file-transfer chunk.
-- Queue rejection raises in `ChannelProcessor`. Recorded queue critical failures are
-  checked by `DownloadCoordinator.wait_completion()`. Do not promise immediate
-  cancellation of an ongoing scan for every critical condition.
+- The shared rate limiter runs before each worker download attempt; a `skipped` outcome
+  returns its token. It does not limit every Telethon request or file-transfer chunk.
+- Queue rejection raises in `ChannelProcessor`. Recorded queue critical failures raise in
+  `DownloadCoordinator.add_download_task()` and `wait_completion()`, so a scan stops at the
+  next file it would queue, not immediately.
 
 ### State files
 
@@ -130,13 +140,15 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
   Telegram audio duration before queueing. `get_audio_duration_seconds()` accepts
   positive, finite numeric values, excluding booleans. Usable metadata bypasses the
   post-download probe. Missing or invalid duration falls back to `ffprobe` on `PATH`
-  (run through `asyncio.to_thread`) against the `.part` file, before promotion,
-  normalization and tracking. Both duration limits unset means no probe. The fallback
+  (run through `asyncio.to_thread`, 60-second timeout) against the `.part` file, before
+  promotion, normalization and tracking. Both duration limits unset means no probe. The fallback
   deletes and skips out-of-range files; probe or deletion errors return `failed`.
   Existing-file skip paths bypass the fallback.
 - Transfers are atomic. `_transfer_to_part_file()` downloads into a sibling
   `<stem>.<message_id><ext>.part`, compares the written size against the Telegram
   `file_size` and only then does `os.replace()` publish the generated destination.
+  If the destination appeared during the transfer, the file is published as
+  `<stem>__<message_id><ext>`; keep that check and the replace free of `await`.
   A short transfer returns `failed` (the worker retries); a `finally` removes the
   scratch file on every failure path, so a partial file never reaches a final path.
   Keep the promotion atomic and keep the scratch cleanup. No byte-offset resume exists:
@@ -145,7 +157,9 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
   generated destination path. Existing files can be registered without re-downloading.
   Both `FileTracker.should_skip_file()` and the destination check treat a file shorter
   than its recorded/declared `file_size` as incomplete and re-download it; size is the
-  only completeness signal, content is not re-verified.
+  only completeness signal, content is not re-verified. Exception: a destination published
+  in this session for, or registered to, another message with a different size is left
+  alone, and `<stem>__<message_id><ext>` is checked and used instead.
 - An existing normalized destination alone does not skip a transfer. After downloading,
   normalization collisions compare file sizes and bytes in a worker thread. Only a
   verified identical download is deleted and reported as skipped; different content or
@@ -165,26 +179,26 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
   `Long`, `Deep` intact. Preserve musical versions and punctuation in initials/ellipsis;
   unknown or ambiguous fragments must not be removed by broad substring rules.
 - The analyzer returns the name plus change/warning identifiers; unsafe results fall
-  back to the input stem. The downloader calls it once per attempt before transfer and
-  reuses the predicted path after duration checks. Internal cleanup repeats to a fixed
-  point. `normalize_track_name(str)` remains the context-free string wrapper.
+  back to the input stem. The downloader calls it once per attempt before transfer (again
+  only if the destination name changes) and reuses the predicted path after duration checks.
+  Internal cleanup repeats to a fixed point. `normalize_track_name(str)` remains the context-free string wrapper.
 - Filename template errors fall back to `file_<message_id><extension>`. Audio template
   fields are only provided when Telegram audio metadata is available.
-- Download errors never blacklist a message. Flood/timeout are transient, so they stay
-  retryable; nothing in `src/` writes the blacklist now. `add_blacklisted_file()` /
-  `remove_from_blacklist()` remain the operator-facing API and stored entries are still
+- Download errors never blacklist a message; nothing in `src/` writes the blacklist now.
+  `add_blacklisted_file()` / `remove_from_blacklist()` remain the operator-facing API and stored entries are still
   honored by `should_skip_file()`.
 - `DownloadConnections` gives each running transfer its own `MTProtoSender` (reused when
   idle, dropped after an error) because Telegram limits speed per connection (about
   5 MB/s measured) and Telethon's `download_media` shares one per data center. It
   requests 512 KB parts in order and waits out `FLOOD_WAIT`/`FLOOD_PREMIUM_WAIT` up to
-  60 seconds each. It relies on private Telethon APIs; recheck it when changing the
+  60 seconds each. Opening a connection and each reply are limited to `REPLY_TIMEOUT`; the
+  limit wraps the sender, not `_call`, because Telethon sleeps through short flood waits
+  inside `_call`. It relies on private Telethon APIs; recheck it when changing the
   pinned version. `SessionRunner.close()` closes these connections.
 - `TelegramDocumentLocator` reconstructs a `Document` from request fields, reusing the
   document's real `dc_id` (`1` only when the field is absent) so downloads do not pay a
   `FileMigrateError` round trip per file. It does not fetch a fresh message or refresh an
-  expired file reference. Parser errors are logged and end iteration; its
-  `RpcMcgetFailError` branch waits 60 seconds and returns.
+  expired file reference.
 
 ### Web UI
 
@@ -250,7 +264,7 @@ git diff --check
 | Tests | Contract focus |
 |---|---|
 | `tests/test_app.py` | Disk-backed stats/cleanup, standalone progress, duration config |
-| `tests/test_runtime.py` | Channel queueing/checkpoints, request conversion, metadata duration/fallback, normalization collision and retained paths, download integrity (truncated/interrupted transfers, incomplete-file replacement), retries, shutdown, locator |
+| `tests/test_runtime.py` | Whole sessions (session errors, broken scans, end date), channel queueing/checkpoints, request conversion, metadata duration/fallback, normalization collision and retained paths, download integrity (truncated/interrupted transfers, incomplete-file replacement, same-name tracks), reply timeouts, retries, rate-limit refunds, shutdown, locator |
 | `tests/test_state.py` | Persisted fields, damaged-file errors, locked-file retries, renamed-channel folders, safe checkpoint prefix and restart outcomes |
 | `tests/test_logging.py` | Shared handlers, session transcript, concurrent writes, screen-only redraw, component log messages |
 | `tests/test_web_session.py` | Single active session, non-interactive auth failure, stop/cancel, statistics, cleanup count and backup |

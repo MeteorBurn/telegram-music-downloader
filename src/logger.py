@@ -31,7 +31,12 @@ class SafeRotatingFileHandler(RotatingFileHandler):
 
     def emit(self, record):
         log_path = Path(self.baseFilename)
-        log_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            # For example an unplugged drive: logging must not break the caller.
+            self.handleError(record)
+            return
         super().emit(record)
 
 

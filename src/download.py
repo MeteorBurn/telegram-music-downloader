@@ -9,12 +9,13 @@ from typing import Any, Dict, Optional
 from logger import get_logger
 from models import DownloadOutcome, DownloadRequest, get_audio_duration_seconds
 from renamer import analyze_track_name
-from telegram import create_telegram_locator
+from telegram import create_telegram_locator, is_session_error
 
 
 PART_SUFFIX = ".part"
 MAX_PART_STEM_LENGTH = 100
 MAX_PART_EXTENSION_LENGTH = 20
+PROBE_TIMEOUT_SECONDS = 60
 
 
 class TelegramDownloader:
@@ -27,6 +28,8 @@ class TelegramDownloader:
         self.download_dir = Path(self.config.get_download_dir())
         self.naming_template = self.config.get_naming_template()
         self.date_format = self.config.get_date_format()
+        # Files of this session by path: the registry lists one only after it is hashed.
+        self._published: Dict[Path, Dict[str, int]] = {}
         self.download_dir.mkdir(parents=True, exist_ok=True)
 
     async def download_media_file(
@@ -56,9 +59,12 @@ class TelegramDownloader:
             download_dir = Path(request.download_dir or self.download_dir)
             download_dir.mkdir(parents=True, exist_ok=True)
             file_path = download_dir / filename
+            if self._belongs_to_another_track(file_path, request, file_tracker):
+                file_path = self._add_message_id(file_path, request.message_id)
             predicted_final_path = self._predict_final_path(file_path, request.message_id)
 
-            if file_path.exists():
+            existed_before = file_path.exists()
+            if existed_before:
                 incomplete = self._describe_incomplete_file(file_path, request.file_size)
                 if incomplete is None:
                     return await self._build_existing_file_skip_result(
@@ -91,7 +97,20 @@ class TelegramDownloader:
                 )
                 if transfer_failure:
                     return transfer_failure.to_dict()
+                # No await between this check and the replace: other workers use the name too.
+                if file_path.exists() and (
+                    not existed_before or file_path in self._published
+                ):
+                    file_path = self._add_message_id(file_path, request.message_id)
+                    predicted_final_path = self._predict_final_path(
+                        file_path, request.message_id
+                    )
                 os.replace(part_path, file_path)
+                published = {
+                    "message_id": request.message_id,
+                    "file_size": request.file_size,
+                }
+                self._published[file_path] = published
             finally:
                 self._discard_part_file(part_path)
 
@@ -109,6 +128,7 @@ class TelegramDownloader:
                         "Identical normalized file already exists",
                     )
                 file_path = normalization_result["file_path"]
+                self._published[file_path] = published
 
             if file_tracker:
                 file_hash = await file_tracker.track_downloaded_file(
@@ -132,12 +152,16 @@ class TelegramDownloader:
                 logged=True,
             ).to_dict()
         except Exception as exc:
+            # Checked before logging, which would recreate a missing folder.
+            folder_missing = not os.path.isdir(self.download_dir)
             self.logger.error(
                 f"[FAIL] Download error: {request.filename} {file_info} - {exc}"
             )
             return DownloadOutcome(
-                status="failed",
-                reason=str(exc),
+                status="critical"
+                if folder_missing or is_session_error(exc)
+                else "failed",
+                reason=str(exc) or type(exc).__name__,
                 file_path=None,
                 logged=True,
             ).to_dict()
@@ -172,6 +196,26 @@ class TelegramDownloader:
         if get_audio_duration_seconds(request.audio_meta) is None:
             return await self._validate_downloaded_duration(part_path, display_name)
         return None
+
+    def _belongs_to_another_track(
+        self, file_path: Path, request: DownloadRequest, file_tracker
+    ) -> bool:
+        if not file_path.exists():
+            return False
+        owner = self._published.get(file_path)
+        if owner is None and file_tracker:
+            owner = file_tracker.get_downloaded_file_by_path(file_path)
+        return bool(
+            owner
+            and owner["message_id"] != request.message_id
+            and owner.get("file_size") != request.file_size
+        )
+
+    @staticmethod
+    def _add_message_id(file_path: Path, message_id: int) -> Path:
+        ending = f"__{message_id}{file_path.suffix}"
+        stem = file_path.stem[: 255 - len(ending)]
+        return file_path.with_name(stem + ending)
 
     @staticmethod
     def _build_part_path(file_path: Path, message_id: Optional[int]) -> Path:
@@ -279,6 +323,7 @@ class TelegramDownloader:
             capture_output=True,
             check=False,
             text=True,
+            timeout=PROBE_TIMEOUT_SECONDS,
         )
         if result.returncode != 0:
             error = result.stderr.strip() or "unknown ffprobe error"

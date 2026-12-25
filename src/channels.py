@@ -267,11 +267,6 @@ class MediaFilter:
             date_from_str = date_from.date().isoformat()
             return f"[{date_from_str} > {message_date_str}]"
 
-        date_to = self.date_filter.get("to")
-        if date_to and message_date.date() > date_to.date():
-            date_to_str = date_to.date().isoformat()
-            return f"[{date_to_str} < {message_date_str}]"
-
         return None
 
     def _get_duration_filter_details(self, media_info: ParsedMessage) -> Optional[str]:

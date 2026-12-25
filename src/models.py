@@ -299,8 +299,8 @@ class DownloadOutcome:
     def terminal_outcome(self) -> str:
         if self.status == "success":
             return "completed"
-        if self.status == "skipped":
-            return "skipped"
+        if self.status in ("skipped", "critical"):
+            return self.status
         return "failed"
 
     def to_dict(self) -> Dict[str, Any]:

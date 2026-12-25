@@ -433,8 +433,10 @@ export function mount(root) {
 
     if (summary) {
       const terminal = summary.files_completed + summary.files_skipped + summary.files_failed;
-      const percent = summary.files_queued ? (terminal / summary.files_queued) * 100 : state === "finished" ? 100 : 0;
-      setNumeral(percent);
+      // Files dropped by a failure count as failed, so a failed session would read 100%.
+      const percent = state === "failed" ? 0 : summary.files_queued ? (terminal / summary.files_queued) * 100 : state === "finished" ? 100 : 0;
+      if (state === "failed") setDisplay("Failed");
+      else setNumeral(percent);
       setCount(summary.files_completed, null, `${plural(summary.files_completed, "file")} downloaded`);
       const when = status.finished_at ? fmtRelative(status.finished_at) : "";
       if (state === "finished") setText(sub, `Finished ${when} in ${fmtDuration(summary.session_duration_seconds)}.`);
@@ -657,7 +659,8 @@ export function mount(root) {
     if (remaining > 0) {
       // With the interrupted channel known, the rest were never reached; without it (the page
       // was opened after the run) one of them was partly read, so they are only "unfinished".
-      const reached = Boolean(partial);
+      // A failed session goes on after a channel it could not read, so any of them may be partly read.
+      const reached = Boolean(partial) && status.state !== "failed";
       const untouched = status.state === "failed" && !done.length;
       const title = reached ? `${remaining} more ${plural(remaining, "channel")}` : `${remaining} ${plural(remaining, "channel")} not ${untouched ? "scanned" : "finished"}`;
       const detail = reached
