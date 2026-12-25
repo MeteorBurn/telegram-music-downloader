@@ -18,6 +18,19 @@ MAX_PART_EXTENSION_LENGTH = 20
 PROBE_TIMEOUT_SECONDS = 60
 
 
+def _name_length(name: str) -> int:
+    # Windows limits a name to 255 UTF-16 units, Linux to 255 bytes.
+    if os.name == "nt":
+        return len(name.encode("utf-16-le")) // 2
+    return len(name.encode("utf-8"))
+
+
+def _fit_name(stem: str, ending: str) -> str:
+    while stem and _name_length(stem + ending) > 255:
+        stem = stem[:-1]
+    return stem + ending
+
+
 class TelegramDownloader:
     def __init__(self, client, config_loader, file_tracker=None):
         self.client = client
@@ -214,8 +227,7 @@ class TelegramDownloader:
     @staticmethod
     def _add_message_id(file_path: Path, message_id: int) -> Path:
         ending = f"__{message_id}{file_path.suffix}"
-        stem = file_path.stem[: 255 - len(ending)]
-        return file_path.with_name(stem + ending)
+        return file_path.with_name(_fit_name(file_path.stem, ending))
 
     @staticmethod
     def _build_part_path(file_path: Path, message_id: Optional[int]) -> Path:
@@ -536,10 +548,10 @@ class TelegramDownloader:
             filename = self.naming_template.format(**template_vars)
             filename = filename + file_extension
             filename = self._sanitize_filename(filename)
-
-            if len(filename) > 255:
-                max_name_length = 255 - len(file_extension)
-                filename = filename[:max_name_length] + file_extension
+            if _name_length(filename) > 255:
+                filename = _fit_name(
+                    filename.removesuffix(file_extension), file_extension
+                )
             return filename
         except Exception as exc:
             self.logger.error(f"Error generating filename: {exc}")

@@ -34,7 +34,6 @@ def write_temp_config(config_path: Path, output_dir: Path) -> None:
                 "  max_files_per_run: 0",
                 "  concurrent_downloads: 2",
                 "  max_queue_size: 10",
-                "  worker_timeout: 30",
                 "  rate_limit:",
                 "    requests_per_second: 2",
                 "    burst_size: 5",
@@ -155,15 +154,6 @@ class SessionRunnerCommandTests(unittest.IsolatedAsyncioTestCase):
         )
         payload = json.loads(state_path.read_text(encoding="utf-8"))
         self.assertEqual(payload["total_files"], 0)
-
-    async def test_show_progress_explains_standalone_behavior(self):
-        runner = SessionRunner(str(self.config_path))
-        output = io.StringIO()
-        with redirect_stdout(output):
-            await runner.show_progress()
-        await runner.close()
-
-        self.assertIn("No active in-process download session", output.getvalue())
 
     async def test_config_reads_duration_filter_limits(self):
         runner = SessionRunner(str(self.config_path))

@@ -13,6 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.staticfiles import StaticFiles
 
+from config import ConfigError
 from logger import get_logger
 from web_auth import AuthFlowError, TelegramAuthService
 from web_config import ConfigValidationError, WebConfigService
@@ -155,6 +156,10 @@ def create_app(
     @app.exception_handler(ConfigValidationError)
     async def handle_validation(_request: Request, exc: ConfigValidationError):
         return error_response(400, "validation", "Invalid configuration", list(exc.errors))
+
+    @app.exception_handler(ConfigError)
+    async def handle_config_error(_request: Request, exc: ConfigError):
+        return error_response(500, "config", str(exc))
 
     @app.exception_handler(AuthFlowError)
     async def handle_auth_error(_request: Request, exc: AuthFlowError):

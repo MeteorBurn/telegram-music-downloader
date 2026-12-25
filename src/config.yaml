@@ -18,7 +18,6 @@ download:
   # Многопоточное скачивание
   concurrent_downloads: 5  # Количество одновременных скачиваний (1-5)
   max_queue_size: 100     # Максимальный размер очереди
-  worker_timeout: 300     # Таймаут воркера (секунды)
   
   # Rate limiting для Telegram API
   rate_limit:

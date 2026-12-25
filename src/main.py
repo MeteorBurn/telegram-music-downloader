@@ -6,7 +6,9 @@ import asyncio
 import sys
 
 from app import SessionRunner, config_exists
+from config import ConfigLoader
 from logger import emit_session_lines, emit_session_message, log_exception
+from runtime import display_summary
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -26,9 +28,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--cleanup", action="store_true", help="Clean up tracker from missing files"
-    )
-    parser.add_argument(
-        "--progress", "-p", action="store_true", help="Show current download progress"
     )
     parser.add_argument(
         "--workers", "-w", type=int, help="Override number of concurrent workers"
@@ -67,8 +66,6 @@ async def run_cli(args) -> None:
             emit_session_message(
                 f"Cleaned up {removed} missing file entries", logger=runner.logger
             )
-        elif args.progress:
-            await runner.show_progress()
         else:
             await runner.initialize_client()
             await runner.show_statistics()
@@ -92,7 +89,7 @@ async def run_cli(args) -> None:
             )
 
             if runner.download_coordinator:
-                runner.download_monitor.display_summary()
+                display_summary(runner.download_coordinator)
     except KeyboardInterrupt:
         if runner and runner.logger:
             emit_session_message(
@@ -118,6 +115,12 @@ def run_web_command(args) -> None:
     if not config_exists(args.config):
         print(f"Config file not found: {args.config}")
         print("Create config.yaml with your Telegram credentials and channel list")
+        sys.exit(1)
+
+    try:
+        ConfigLoader(args.config)
+    except Exception as exc:
+        print(f"Error: {exc}")
         sys.exit(1)
 
     from webapp import run_web

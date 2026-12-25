@@ -37,12 +37,8 @@ from telegram import (
 
 
 class FakeParser:
-    def __init__(self, messages, media_messages: int = 0):
+    def __init__(self, messages):
         self.messages = messages
-        self.media_messages = media_messages or len(messages)
-
-    async def get_channel_stats(self, _entity):
-        return {"media_messages": self.media_messages}
 
     async def parse_messages(
         self, _entity, last_processed_id=None, config_channel_id=None
@@ -899,6 +895,22 @@ class DownloadIntegrityTests(unittest.IsolatedAsyncioTestCase):
             tracked.write_bytes(DOWNLOAD_PAYLOAD[:3])
             should_skip, _reason = tracker.should_skip_file(request)
             self.assertFalse(should_skip)
+
+    async def test_long_names_fit_the_file_system(self):
+        def bytes_like_linux(name):
+            return len(name.encode("utf-8"))
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            downloader = self._build_downloader(FakeDownloadClient(), temp_dir)
+            request = {**build_media_info(7), "filename": "Ж" * 300 + ".flac"}
+            for name_length in (len, bytes_like_linux):
+                with patch("download._name_length", name_length):
+                    name = downloader._generate_filename(request)
+                    renamed = downloader._add_message_id(Path(temp_dir) / name, 7).name
+                self.assertIn(name_length(name), (254, 255))
+                self.assertTrue(name.endswith("Ж.flac"))
+                self.assertLessEqual(name_length(renamed), 255)
+                self.assertTrue(renamed.endswith("__7.flac"))
 
     async def test_same_name_never_replaces_another_track(self):
         contents = {1: b"first-track", 2: b"second-track-is-longer", 3: b"third"}

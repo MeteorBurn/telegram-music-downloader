@@ -286,7 +286,6 @@ class WebConfigService:
         loader = ConfigLoader(self.config_path)
         raw = loader._config
         telegram = raw.get("telegram") or {}
-        download = raw.get("download") or {}
         filters = raw.get("filters") or {}
         api_hash = telegram.get("api_hash")
         api_hash = api_hash if isinstance(api_hash, str) else ""
@@ -353,12 +352,7 @@ class WebConfigService:
         base_raw = yaml.safe_load(base_bytes.decode("utf-8")) or {}
         old_local: Dict[str, Any] = {}
         if local_bytes is not None:
-            loaded_local = yaml.safe_load(local_bytes.decode("utf-8"))
-            if loaded_local is not None and not isinstance(loaded_local, dict):
-                raise ConfigValidationError(
-                    [f"{local_path} is not a YAML mapping; fix or remove it before saving"]
-                )
-            old_local = loaded_local or {}
+            old_local = yaml.safe_load(local_bytes.decode("utf-8")) or {}
         new_local = copy.deepcopy(old_local)
 
         for path in _LEAF_PATHS:

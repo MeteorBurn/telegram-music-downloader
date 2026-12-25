@@ -8,6 +8,10 @@ import yaml
 from yaml.nodes import MappingNode
 
 
+class ConfigError(ValueError):
+    """The local config exists but cannot be used; running without it would use examples."""
+
+
 class ConfigLoader:
     def __init__(
         self,
@@ -55,29 +59,25 @@ class ConfigLoader:
             try:
                 with open(self.local_config_path, "r", encoding="utf-8") as file:
                     local_config = yaml.safe_load(file)
-                    if local_config:
-                        if not isinstance(local_config, dict):
-                            self._record_startup_message(
-                                "warning",
-                                f"Warning: Local config content is not a dictionary, skipping: {self.local_config_path}",
-                            )
-                        else:
-                            self._config = self._deep_merge_dicts(
-                                local_config, self._config
-                            )
-                            self._record_startup_message(
-                                "info",
-                                f"Successfully loaded and merged local config: {self.local_config_path}",
-                            )
-                    else:
-                        self._record_startup_message(
-                            "warning",
-                            f"Warning: Local config file is empty, skipping: {self.local_config_path}",
-                        )
-            except Exception as exc:
+            except (OSError, ValueError, yaml.YAMLError) as exc:
+                raise ConfigError(
+                    f"Could not read {self.local_config_path}: {exc}"
+                ) from exc
+
+            if not local_config:
                 self._record_startup_message(
                     "warning",
-                    f"Warning: Could not load or parse local config file {self.local_config_path}: {exc}",
+                    f"Warning: Local config file is empty, skipping: {self.local_config_path}",
+                )
+            elif not isinstance(local_config, dict):
+                raise ConfigError(
+                    f"{self.local_config_path} must contain named settings such as 'channels:'"
+                )
+            else:
+                self._config = self._deep_merge_dicts(local_config, self._config)
+                self._record_startup_message(
+                    "info",
+                    f"Successfully loaded and merged local config: {self.local_config_path}",
                 )
         else:
             self._record_startup_message(
@@ -140,9 +140,6 @@ class ConfigLoader:
 
     def get_max_queue_size(self) -> int:
         return self._config["download"].get("max_queue_size", 100)
-
-    def get_worker_timeout(self) -> int:
-        return self._config["download"].get("worker_timeout", 300)
 
     def get_requests_per_second(self) -> float:
         return (

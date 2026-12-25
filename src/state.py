@@ -40,7 +40,7 @@ def _read_json(path: Path) -> Any:
 
 
 class JsonStateStore(Generic[T]):
-    def __init__(self, file_path: str, logger_name: str = __name__):
+    def __init__(self, file_path: str):
         self.file_path = Path(file_path)
         self.file_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -144,11 +144,6 @@ class MessageTracker:
     def total_messages_processed(self) -> int:
         return self.store.state.total_messages_processed
 
-    def is_message_processed(self, message_id: int) -> bool:
-        if self.last_processed_id is None:
-            return False
-        return message_id <= self.last_processed_id
-
     def mark_message_processed(self, message_id: int) -> None:
         self.register_message(message_id)
         self.mark_message_outcome(message_id, "completed")
@@ -199,16 +194,6 @@ class MessageTracker:
     def get_last_processed_id(self) -> Optional[int]:
         return self.last_processed_id
 
-    def get_statistics(self) -> Dict[str, Any]:
-        return {
-            "schema_version": self.store.state.schema_version,
-            "channel_id": self.channel_id,
-            "total_messages_processed": self.total_messages_processed,
-            "last_processed_id": self.last_processed_id,
-            "tracker_file_path": str(self.tracker_file),
-            "tracker_file_exists": self.tracker_file.exists(),
-        }
-
 
 class FileTracker:
     def __init__(self, tracker_file: str, channel_id: str):
@@ -226,9 +211,6 @@ class FileTracker:
     @property
     def blacklisted_files(self) -> set[int]:
         return set(self.store.state.blacklisted_message_ids)
-
-    def is_file_downloaded(self, file_hash: str) -> bool:
-        return file_hash in self.downloaded_files
 
     def is_file_blacklisted(self, message_id: int) -> bool:
         return message_id in self.blacklisted_files

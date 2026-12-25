@@ -4,12 +4,8 @@ from typing import Any, Dict, Optional
 from channels import ChannelProcessor, create_media_filter
 from config import ConfigLoader
 from download import create_downloader
-from logger import emit_session_lines, emit_session_message, get_logger, setup_logging
-from runtime import (
-    ProgressDisplay,
-    create_download_coordinator,
-    create_download_monitor,
-)
+from logger import emit_session_lines, emit_session_message, setup_logging
+from runtime import create_download_coordinator
 from state import TrackerManager
 from telegram import (
     DownloadConnections,
@@ -17,99 +13,6 @@ from telegram import (
     create_client,
     create_message_parser,
 )
-
-
-class SessionManager:
-    def __init__(self, session_dir: str = "."):
-        self.session_dir = Path(session_dir)
-        self.logger = get_logger()
-        self._ensure_session_dir()
-
-    def _ensure_session_dir(self) -> None:
-        self.session_dir.mkdir(parents=True, exist_ok=True)
-        self.logger.debug(f"Session directory ensured: {self.session_dir}")
-
-    def get_session_path(self, session_name: str) -> str:
-        return str(self.session_dir / session_name)
-
-    def session_exists(self, session_name: str) -> bool:
-        session_path = Path(self.get_session_path(session_name))
-        session_file = session_path.with_suffix(".session")
-        exists = session_file.exists()
-        self.logger.debug(f"Session {session_name} exists: {exists}")
-        return exists
-
-    def get_session_info(self, session_name: str) -> Optional[dict]:
-        if not self.session_exists(session_name):
-            return None
-
-        session_path = Path(self.get_session_path(session_name))
-        session_file = session_path.with_suffix(".session")
-        stat = session_file.stat()
-        return {
-            "name": session_name,
-            "path": str(session_file),
-            "size": stat.st_size,
-            "created": stat.st_ctime,
-            "modified": stat.st_mtime,
-        }
-
-    def delete_session(self, session_name: str) -> bool:
-        try:
-            session_path = Path(self.get_session_path(session_name))
-            session_file = session_path.with_suffix(".session")
-            if session_file.exists():
-                session_file.unlink()
-                self.logger.info(f"Session deleted: {session_name}")
-                return True
-            self.logger.warning(f"Session file not found: {session_name}")
-            return False
-        except Exception as exc:
-            self.logger.error(f"Failed to delete session {session_name}: {exc}")
-            return False
-
-    def list_sessions(self) -> list[dict]:
-        sessions = []
-        for session_file in self.session_dir.glob("*.session"):
-            session_name = session_file.stem
-            session_info = self.get_session_info(session_name)
-            if session_info:
-                sessions.append(session_info)
-        self.logger.debug(f"Found {len(sessions)} sessions")
-        return sessions
-
-    def backup_session(
-        self, session_name: str, backup_dir: Optional[str] = None
-    ) -> bool:
-        try:
-            if not self.session_exists(session_name):
-                self.logger.error(f"Session not found: {session_name}")
-                return False
-
-            backup_location = (
-                Path(backup_dir) if backup_dir else self.session_dir / "backups"
-            )
-            backup_location.mkdir(parents=True, exist_ok=True)
-
-            session_path = Path(self.get_session_path(session_name))
-            session_file = session_path.with_suffix(".session")
-
-            import shutil
-            from datetime import datetime
-
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            backup_name = f"{session_name}_{timestamp}.session"
-            backup_path = backup_location / backup_name
-            shutil.copy2(session_file, backup_path)
-            self.logger.info(f"Session backed up: {session_name} -> {backup_path}")
-            return True
-        except Exception as exc:
-            self.logger.error(f"Failed to backup session {session_name}: {exc}")
-            return False
-
-
-def create_session_manager(config_loader) -> SessionManager:
-    return SessionManager(config_loader.get_session_dir())
 
 
 class SessionRunner:
@@ -122,7 +25,6 @@ class SessionRunner:
         self.logger.info("[START] Telegram Music Downloader Started")
         self.logger.info("=" * 50)
 
-        self.session_manager = create_session_manager(self.config)
         self.tracker_manager = TrackerManager(self.config.get_download_dir())
         self.media_filter = create_media_filter(self.config)
         self.client = None
@@ -130,7 +32,6 @@ class SessionRunner:
         self.parser = None
         self.downloader = None
         self.download_coordinator = None
-        self.download_monitor = None
         self.channel_processor = None
         self.session_results: Optional[Dict[str, Any]] = None
         self.current_channel = None
@@ -150,7 +51,6 @@ class SessionRunner:
         self.download_coordinator = create_download_coordinator(
             self.downloader, self.config
         )
-        self.download_monitor = create_download_monitor(self.download_coordinator)
         self.channel_processor = ChannelProcessor(
             parser=self.parser,
             media_filter=self.media_filter,
@@ -283,15 +183,6 @@ class SessionRunner:
         )
         lines.append(sep)
         emit_session_lines(lines, logger=self.logger)
-
-    async def show_progress(self):
-        if not self.download_coordinator or not self.download_coordinator.is_running:
-            emit_session_message(
-                "No active in-process download session. `--progress` only shows live progress during the current run; use `--stats` for persisted state.",
-                logger=self.logger,
-            )
-            return
-        ProgressDisplay.show_progress_once(self.download_coordinator)
 
     async def cleanup_tracker(self) -> int:
         return cleanup_missing_entries(self.tracker_manager, self.logger)

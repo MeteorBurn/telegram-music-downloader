@@ -1,5 +1,4 @@
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
 from math import isfinite
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional

@@ -122,33 +122,6 @@ def get_channel_directory(
     return Path(base_dir) / create_channel_folder_name(channel_title, channel_id)
 
 
-def get_channel_state_path(
-    base_dir: Union[str, Path],
-    channel_title: str,
-    channel_id: Union[str, int],
-    filename: str,
-) -> Path:
-    return get_channel_directory(base_dir, channel_title, channel_id) / filename
-
-
-def get_channel_tracker_path(
-    base_dir: Union[str, Path],
-    channel_title: str,
-    channel_id: Union[str, int],
-    tracker_type: str,
-) -> Path:
-    tracker_filenames = {
-        "message": "scan_state.json",
-        "file": "download_state.json",
-    }
-    return get_channel_state_path(
-        base_dir,
-        channel_title,
-        channel_id,
-        tracker_filenames.get(tracker_type, tracker_type),
-    )
-
-
 class MediaFilter:
     def __init__(self, config_loader):
         self.config = config_loader
@@ -333,12 +306,6 @@ class ChannelProcessor:
             if context.last_processed_id:
                 self.logger.info(
                     f"[CHANNEL] Resume from message ID: {context.last_processed_id}"
-                )
-
-            stats = await self.parser.get_channel_stats(entity)
-            if stats:
-                self.logger.info(
-                    f"[CHANNEL] Stats: {stats['media_messages']} media files in last 100 messages"
                 )
 
             files_queued_in_channel = 0

@@ -19,20 +19,20 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 
-from app import SessionManager, SessionRunner
+from app import SessionRunner
 from channels import ChannelProcessor, MediaFilter
-from config import ConfigLoader
+from config import ConfigError, ConfigLoader
 from download import TelegramDownloader
 from logger import PROJECT_LOGGER_NAME, SafeRotatingFileHandler, setup_logging
 from models import DownloadOutcome, DownloadRequest
 from runtime import (
     DownloadCoordinator,
-    DownloadMonitor,
     DownloadQueue,
     DownloadTask,
     DownloadWorker,
     RateLimiter,
     WorkerPool,
+    display_summary,
 )
 from state import MessageTracker, TrackerManager
 from telegram import (
@@ -65,7 +65,6 @@ def write_temp_config(
                 "  max_files_per_run: 0",
                 "  concurrent_downloads: 2",
                 "  max_queue_size: 10",
-                "  worker_timeout: 30",
                 "  rate_limit:",
                 "    requests_per_second: 2",
                 "    burst_size: 5",
@@ -91,31 +90,7 @@ def write_temp_config(
     )
 
 
-class FakeMonitorCoordinator:
-    def get_progress_info(self):
-        return {
-            "status": "running",
-            "progress_percentage": 50.0,
-            "terminal_tasks": 2,
-            "total_tasks": 4,
-            "completed_tasks": 1,
-            "skipped_tasks": 1,
-            "failed_tasks": 0,
-            "active_workers": 1,
-            "total_workers": 2,
-            "queue_size": 2,
-            "download_speed_mbpm": 5.5,
-            "active_downloads": [
-                {
-                    "worker_id": "worker_1",
-                    "filename": "track.wav",
-                    "file_size_mb": 10.0,
-                }
-            ],
-            "estimated_time_remaining": 75,
-            "total_mb_downloaded": 12.5,
-        }
-
+class FakeSummaryCoordinator:
     def get_session_summary(self):
         return {
             "files_queued": 4,
@@ -258,13 +233,9 @@ class FakeMessage:
 
 
 class ChannelFakeParser:
-    def __init__(self, messages, stats=None, error=None):
+    def __init__(self, messages, error=None):
         self.messages = messages
-        self.stats = stats or {"media_messages": len(messages)}
         self.error = error
-
-    async def get_channel_stats(self, _entity):
-        return self.stats
 
     async def parse_messages(self, _entity, **_kwargs):
         if self.error:
@@ -390,36 +361,25 @@ class LoggingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         output = io.StringIO()
         with redirect_stdout(output):
             await runner.show_statistics()
-            await runner.show_progress()
         await runner.close()
 
         rendered = output.getvalue()
         log_content = self.read_console_log()
 
         self.assertIn("[STATS] Download Statistics", rendered)
-        self.assertIn("No active in-process download session", rendered)
         self.assertIn("[STATS] Download Statistics", log_content)
-        self.assertIn("No active in-process download session", log_content)
         self.assertIn("[START] Telegram Music Downloader Started", log_content)
         self.assertIn("[STOP] Telegram Music Downloader Finished", log_content)
 
-    async def test_live_progress_redraw_is_not_written_to_console_log(self):
+    async def test_session_summary_is_written_to_console_log(self):
         setup_logging(ConfigLoader(str(self.config_path)))
-        monitor = DownloadMonitor(FakeMonitorCoordinator())
 
-        output = io.StringIO()
-        with redirect_stdout(output):
-            monitor._display_progress(monitor.coordinator.get_progress_info())
-            monitor.display_summary()
+        with redirect_stdout(io.StringIO()):
+            display_summary(FakeSummaryCoordinator())
 
-        rendered = output.getvalue()
-        log_content = self.read_console_log()
-
-        self.assertIn("Progress:", rendered)
-        self.assertIn("track.wav", rendered)
-        self.assertIn("[SUMMARY] Download Session Complete", log_content)
-        self.assertNotIn("Progress:", log_content)
-        self.assertNotIn("track.wav (10.0 MB)", log_content)
+        self.assertIn(
+            "[SUMMARY] Download Session Complete", self.read_console_log()
+        )
 
     async def test_project_modules_write_into_same_console_log(self):
         config = ConfigLoader(str(self.config_path))
@@ -574,43 +534,24 @@ class LoggingIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class LoggingMessageCoverageTests(LoggingHarness):
-    async def test_config_loader_and_session_manager_messages(self):
+    async def test_config_loader_messages(self):
         local_config_path = self.config_path.parent / "local_config.yaml"
-        local_config_path.write_text("[1]", encoding="utf-8")
+        for content in ("[1]", 'channels:\n  - "@mine\n'):
+            with self.subTest(content=content):
+                local_config_path.write_text(content, encoding="utf-8")
+                # Skipping the file would run with the example channels of the base config.
+                with self.assertRaisesRegex(ConfigError, "local_config.yaml"):
+                    ConfigLoader(str(self.config_path))
 
-        config_with_bad_local = ConfigLoader(str(self.config_path))
+        local_config_path.write_text("", encoding="utf-8")
         self.assertEqual(
-            config_with_bad_local.consume_startup_messages(),
+            ConfigLoader(str(self.config_path)).consume_startup_messages(),
             [
                 (
                     "warning",
-                    f"Warning: Local config content is not a dictionary, skipping: {local_config_path}",
+                    f"Warning: Local config file is empty, skipping: {local_config_path}",
                 )
             ],
-        )
-
-        manager = SessionManager(str(self.output_dir / "sessions"))
-        self.assertFalse(manager.session_exists("missing"))
-        self.assertEqual(manager.list_sessions(), [])
-        self.assertFalse(manager.delete_session("missing"))
-        self.assertFalse(manager.backup_session("missing"))
-
-        session_file = Path(manager.get_session_path("demo")).with_suffix(".session")
-        session_file.parent.mkdir(parents=True, exist_ok=True)
-        session_file.write_text("session", encoding="utf-8")
-        self.assertTrue(manager.session_exists("demo"))
-        self.assertTrue(manager.backup_session("demo"))
-        self.assertTrue(manager.delete_session("demo"))
-
-        self.assert_logged(
-            f"Session directory ensured: {self.output_dir / 'sessions'}",
-            "Session missing exists: False",
-            "Found 0 sessions",
-            "Session file not found: missing",
-            "Session not found: missing",
-            "Session demo exists: True",
-            "Session backed up: demo ->",
-            "Session deleted: demo",
         )
 
     async def test_media_filter_and_locator_messages(self):
@@ -715,13 +656,6 @@ class LoggingMessageCoverageTests(LoggingHarness):
             async for _ in error_parser.parse_messages(success_entity):
                 pass
 
-        stats_parser = MessageParser(
-            ParserClient(iter_behaviors={"Good Channel": RuntimeError("stats fail")}),
-            self.config,
-        )
-        stats = await stats_parser.get_channel_stats(success_entity)
-        self.assertEqual(stats, {})
-
         self.assert_logged(
             "[CHANNEL] Entity resolved: good -> Good Channel",
             "[FAIL] Failed to get entity for bad: entity fail",
@@ -733,7 +667,6 @@ class LoggingMessageCoverageTests(LoggingHarness):
             "Parsing messages from channel Good Channel starting from date 2025-01-01",
             "[FAIL] Error parsing messages from Good Channel: Telegram is having internal issues",
             "[FAIL] Error parsing messages from Good Channel: parse fail",
-            "[FAIL] Error getting channel stats: stats fail",
         )
 
     async def test_download_queue_and_rate_limiter_messages(self):
@@ -855,7 +788,7 @@ class LoggingMessageCoverageTests(LoggingHarness):
             "Rate limit hit for worker worker-a",
         )
 
-    async def test_worker_pool_coordinator_and_monitor_messages(self):
+    async def test_worker_pool_and_coordinator_messages(self):
         from models import DownloadRequest
 
         class QueueForProcess:
@@ -984,19 +917,6 @@ class LoggingMessageCoverageTests(LoggingHarness):
         pool.shutdown_timeout = 0.01
         await pool.stop()
 
-        monitor = DownloadMonitor(FakeMonitorCoordinator())
-        monitor._monitor_loop = AsyncMock()
-        await monitor.start_monitoring()
-        await monitor.stop_monitoring()
-        failing_monitor = DownloadMonitor(FakeMonitorCoordinator())
-        failing_monitor.is_monitoring = True
-        failing_monitor.coordinator = SimpleNamespace(
-            get_progress_info=lambda: (_ for _ in ()).throw(
-                RuntimeError("monitor boom")
-            )
-        )
-        await failing_monitor._monitor_loop()
-
         self.assert_logged(
             "[WORKER_1] Started",
             "[WORKER_1] -> Downloading: track_21.wav",
@@ -1020,9 +940,6 @@ class LoggingMessageCoverageTests(LoggingHarness):
             "[INIT] All 1 workers started",
             "[WARN] Worker shutdown timeout exceeded",
             "[STOP] Worker pool stopped",
-            "Download monitoring started",
-            "Download monitoring stopped",
-            "Monitor loop error: monitor boom",
         )
 
     async def test_channel_processor_messages(self):
@@ -1094,7 +1011,6 @@ class LoggingMessageCoverageTests(LoggingHarness):
         self.assert_logged(
             "[CHANNEL] Processing: -100test (Synthetic Channel)",
             "[CHANNEL] Resume from message ID: 5",
-            "[CHANNEL] Stats: 5 media files in last 100 messages",
             "Skipping message 6 - no media",
             "Skipping message 7 - missing required media fields",
             "Skipping message 8 - missing Telegram locator fields",

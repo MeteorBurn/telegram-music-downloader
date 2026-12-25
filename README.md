@@ -131,7 +131,6 @@ download:
   max_files_per_run: 100         # Newly queued tasks across all channels; 0 = no limit
   concurrent_downloads: 5        # Workers, each with its own Telegram connection
   max_queue_size: 100            # Waiting-queue capacity
-  worker_timeout: 300           # Present in config, but not used by the runtime
   rate_limit:
     requests_per_second: 2      # Shared rate of worker download attempts
     burst_size: 5               # Maximum token allowance
@@ -206,8 +205,6 @@ to slow down, the worker waits and continues.
 `max_queue_size` controls how many files can wait for a worker. Scanning pauses when
 that queue fills up.
 
-> 🛠️ `worker_timeout` is present in the config but currently has no effect.
-
 ### 🗂️ Use another config file
 
 ```powershell
@@ -252,15 +249,13 @@ in place. Set both limits to `0` for an unlimited run.
 | `--workers N` | `-w` | Override the worker count for this run only |
 | `--stats` | `-s` | Show stored statistics without connecting to Telegram |
 | `--cleanup` | | Remove missing-file records without connecting to Telegram |
-| `--progress` | `-p` | Check in-process progress; a standalone run reports no active session |
 | `--web` | | Start the local web UI instead of a download |
 | `--host HOST` | | Web UI bind address; default: `127.0.0.1` |
 | `--port N` | | Web UI port; default: `8766` |
 | `--help` | `-h` | Show command help |
 
 Use one utility mode at a time. These modes still read your config and write to the
-log. `--progress` cannot connect to a download running in another terminal; use
-`--stats` for saved counts.
+log.
 
 </details>
 
@@ -494,6 +489,7 @@ such as statistics and summaries can still appear in the terminal.
 
 | What you see | What to check |
 |---|---|
+| **Could not read `local_config.yaml`** | The file has a typo; the message gives the line. The app does not start without it, because the base config only holds example channels |
 | **Missing config section** | Run with the base config; a partial local override cannot stand alone |
 | **Nothing downloads** | Check channel access, the date/format/size filters, and the saved checkpoint |
 | **Fewer files than the limit** | The limit counts queued files; check the log for skips, failures and duration rejections |
@@ -504,7 +500,6 @@ such as statistics and summaries can still appear in the terminal.
 | **Files still missing after cleanup** | Cleanup updates records, but does not rescan older messages |
 | **Access denied on `.json` state files (Windows)** | Your account needs Modify permission on the output folder. This can happen after reinstalling Windows or running the app as administrator |
 | **Web UI port already in use** | Another app uses it; start with `--web --port N` |
-| **No active session with `--progress`** | This command cannot watch another process; use `--stats` for saved counts |
 
 ---
 
@@ -525,13 +520,14 @@ account or download from Telegram; duration tests also simulate the probe result
 
 | Test module | Covers |
 |---|---|
-| `tests/test_app.py` | Statistics, cleanup, progress and configuration |
+| `tests/test_app.py` | Statistics, cleanup and configuration |
 | `tests/test_runtime.py` | Queueing, downloads, Telegram duration and probe fallback, filename collisions, retries and shutdown |
 | `tests/test_state.py` | Saved state and checkpoint behavior |
 | `tests/test_logging.py` | Shared logging and session output |
 | `tests/test_web_session.py` | Web session lifecycle, stop and statistics |
 | `tests/test_web_config.py` | Settings validation and config file writes |
 | `tests/test_web_auth.py` | Web login flow with a fake Telegram client |
+| `tests/test_webapp.py` | Protection against other websites, and web routes |
 
 ```powershell
 python -m unittest tests.test_runtime

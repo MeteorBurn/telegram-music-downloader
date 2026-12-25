@@ -2,7 +2,7 @@ import asyncio
 import re
 from typing import Any, Callable, Dict, Optional
 
-from config import ConfigLoader
+from config import ConfigError, ConfigLoader
 from logger import get_logger
 
 try:
@@ -280,7 +280,7 @@ class TelegramAuthService:
 
     async def _fail(self, exc: Exception) -> None:
         """Translate any exception into AuthFlowError, resetting the pending login."""
-        if isinstance(exc, AuthFlowError):
+        if isinstance(exc, (AuthFlowError, ConfigError)):
             raise exc
         await self._reset()
         self._remember()

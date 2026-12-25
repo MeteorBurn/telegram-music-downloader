@@ -366,38 +366,6 @@ class MessageParser:
         }
         return mime_map.get(mime_type, "bin")
 
-    async def get_channel_stats(self, entity) -> Dict:
-        try:
-            total_messages = 0
-            media_messages = 0
-            audio_files = 0
-            document_files = 0
-
-            async for message in self.client.iter_messages(entity, limit=100):
-                total_messages += 1
-
-                if message.media and hasattr(message.media, "document"):
-                    media_messages += 1
-                    document = message.media.document
-
-                    if document.mime_type and document.mime_type.startswith("audio/"):
-                        audio_files += 1
-                    else:
-                        document_files += 1
-
-            return {
-                "total_messages_sampled": total_messages,
-                "media_messages": media_messages,
-                "audio_files": audio_files,
-                "document_files": document_files,
-                "media_percentage": (media_messages / total_messages * 100)
-                if total_messages > 0
-                else 0,
-            }
-        except Exception as exc:
-            self.logger.error(f"[FAIL] Error getting channel stats: {exc}")
-            return {}
-
 
 def create_message_parser(client, config_loader) -> MessageParser:
     return MessageParser(client, config_loader)

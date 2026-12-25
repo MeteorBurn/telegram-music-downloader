@@ -9,13 +9,13 @@ tasks. Runtime state is per-channel JSON. User setup and options are in [README.
 | File | Responsibility |
 |---|---|
 | `src/main.py` | Argument parser, command dispatch, top-level results and errors |
-| `src/app.py` | `SessionRunner`, client/component lifecycle, session limits, statistics and cleanup; session-file helpers |
+| `src/app.py` | `SessionRunner`, client/component lifecycle, session limits, statistics and cleanup |
 | `src/config.py` | YAML merge, required-field validation, getters and directory creation |
 | `src/telegram.py` | Authentication, entity resolution, chronological message parsing, document locator reconstruction, `DownloadConnections` |
 | `src/channels.py` | Channel paths, pre-download filters, scan/queue orchestration and checkpoint callbacks |
 | `src/download.py` | Skip checks, naming, download, duration validation, normalization and file registration |
 | `src/renamer.py` | Pure filename cleanup functions |
-| `src/runtime.py` | Priority queue, retries, rate limiter, workers, coordinator and progress/summary rendering |
+| `src/runtime.py` | Priority queue, retries, rate limiter, workers, coordinator, progress data and the final summary |
 | `src/models.py` | Typed messages, requests, outcomes and persisted-state models; dictionary adapters |
 | `src/state.py` | Atomic JSON writes, scan checkpoints, downloaded-file registry, blacklist and state discovery |
 | `src/logger.py` | Shared logger, rotating file handler, safe console output and transcript helpers |
@@ -47,6 +47,8 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
 
 - CLI default: `src/config.yaml`. `ConfigLoader` loads the selected base file, then
   deep-merges a sibling `local_config.yaml`; lists and scalar values are replaced.
+  A local file that exists but cannot be read or parsed raises `ConfigError`: the base
+  alone would run with its example channels.
 - For a partial local override, run with the base config (or no `--config`). Passing
   `--config src/local_config.yaml` makes that file the base; required sections must
   then exist in it. There is no automatic load of `src/config.yaml` in that case.
@@ -57,8 +59,7 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
 - `ConfigLoader` creates directories. `SessionRunner` also opens/appends the log, including
   in utility modes. Use temporary configs/output directories for synthetic checks.
 - `--workers` changes the in-memory config for the current run only. Use positive values.
-- `download.worker_timeout` has a getter but no runtime caller; it does not enforce a
-  download timeout. Worker-pool shutdown has its own hard-coded five-second timeout.
+- Worker-pool shutdown has a hard-coded five-second timeout.
 - Never print or commit local credentials, session files, logs or downloaded media.
   `.gitignore` covers `local_config.yaml`, sessions, `*.log` and `data/`; custom output
   locations and rotated log suffixes are not universally covered.
@@ -227,13 +228,13 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
   `api_hash` is never returned; an empty one keeps the current value.
 - Tests inject fake services/clients and temporary configs; they must never open, copy or
   delete `<repo>/telegram.session*` or connect to Telegram. `httpx` isn't installed, so
-  don't use `fastapi.testclient`.
+  don't use `fastapi.testclient`; `tests/test_webapp.py` calls the ASGI app directly.
 
-## Logging and progress
+## Logging
 
 - Obtain `telegram_music_downloader` via `get_logger()`; configure handlers centrally.
 - `console.log` uses UTF-8, append mode, 10 MiB rotation and five backups. Runtime
-  events and summaries obey `logging.level`; live redraws stay screen-only.
+  events and summaries obey `logging.level`.
 - Keep event markers ASCII (`[OK]`, `[SKIP]`, `[FILTER]`, `[FAIL]`, `[CRITICAL]`,
   `[QUEUE]`, `[RENAME]`, `[WORKER_N]`). Use `format_critical_message()` for critical output.
   Existing diagnostics and summary lines do not all have a marker.
@@ -241,8 +242,6 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
   transcript. They can still print when `logging.console` is false; that option only
   removes the console log handler. Blank lines are omitted from the log.
 - Keep queue/token internals at DEBUG; retain useful channel/message/file context on errors.
-- Standalone `--progress` creates no coordinator and reports no active in-process
-  session. It cannot inspect another process. The CLI does not start periodic monitoring.
 
 ## Verification
 
@@ -254,7 +253,7 @@ Run from the repository root with the existing environment (PowerShell):
 .\venv\Scripts\python.exe -m unittest tests.test_runtime
 .\venv\Scripts\python.exe -m unittest tests.test_state
 .\venv\Scripts\python.exe -m unittest tests.test_logging
-.\venv\Scripts\python.exe -m unittest tests.test_web_session tests.test_web_config tests.test_web_auth
+.\venv\Scripts\python.exe -m unittest tests.test_web_session tests.test_web_config tests.test_web_auth tests.test_webapp
 # Full suite when scope warrants it; do not repeat each module and then the suite.
 .\venv\Scripts\python.exe -m unittest discover -s tests
 .\venv\Scripts\python.exe -m compileall src tests
@@ -263,13 +262,14 @@ git diff --check
 
 | Tests | Contract focus |
 |---|---|
-| `tests/test_app.py` | Disk-backed stats/cleanup, standalone progress, duration config |
+| `tests/test_app.py` | Disk-backed stats/cleanup, duration config |
 | `tests/test_runtime.py` | Whole sessions (session errors, broken scans, end date), channel queueing/checkpoints, request conversion, metadata duration/fallback, normalization collision and retained paths, download integrity (truncated/interrupted transfers, incomplete-file replacement, same-name tracks), reply timeouts, retries, rate-limit refunds, shutdown, locator |
 | `tests/test_state.py` | Persisted fields, damaged-file errors, locked-file retries, renamed-channel folders, safe checkpoint prefix and restart outcomes |
-| `tests/test_logging.py` | Shared handlers, session transcript, concurrent writes, screen-only redraw, component log messages |
+| `tests/test_logging.py` | Shared handlers, session transcript, concurrent writes, component log messages |
 | `tests/test_web_session.py` | Single active session, non-interactive auth failure, stop/cancel, statistics, cleanup count and backup |
 | `tests/test_web_config.py` | Validation errors, local-only diff writes, `filters.date.from` base rule, masked `api_hash` |
 | `tests/test_web_auth.py` | Phone/code/2FA flow, error codes and channel details with a fake client |
+| `tests/test_webapp.py` | Host and Content-Type guards, cleanup count route, asset caching, config errors |
 
 Choose the smallest relevant check. Documentation-only changes need source/example
 validation, not new tests. Existing tests use temporary state and fake Telegram clients;
