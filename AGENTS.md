@@ -113,7 +113,9 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
 - `--cleanup` only removes missing-file registry entries. It does not delete media,
   clear the blacklist, reset scan checkpoints or schedule re-downloads.
 - `--stats` reads stored counts from all discovered channel folders, including channels
-  absent from the current config; it does not validate file integrity.
+  absent from the current config; it does not validate file integrity. The web UI's resume
+  point (`last_track`, `files_after_checkpoint`, `last_activity`) is derived from the same
+  files, so cleanup can remove the track it names without affecting the checkpoint.
 
 ### Download, naming and filters
 

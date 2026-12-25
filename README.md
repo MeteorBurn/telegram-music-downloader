@@ -273,7 +273,7 @@ Then open **http://127.0.0.1:8765** (or the address printed at startup).
 
 | View | What it does |
 |---|---|
-| **Dashboard** | Start a session (optional file limit and workers), stop it, and follow live progress and results |
+| **Dashboard** | Start a session (optional file limit and workers), stop it, follow live progress and results, and see where each channel resumes |
 | **Library** | Stored per-channel counts, sizes, checkpoints and the 50 most recent downloads; run cleanup |
 | **Logs** | Live session log, streamed from the server |
 | **Settings** | Edit credentials, channels, download, naming, filter and logging settings |

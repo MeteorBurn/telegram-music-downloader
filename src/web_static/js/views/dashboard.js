@@ -3,7 +3,7 @@
 import { api } from "../api.js";
 import { requestStop } from "../actions.js";
 import { clear, fileName, h, icon, setAttr, setChildren, setText } from "../dom.js";
-import { fmtDateTime, fmtDecimal, fmtDuration, fmtInt, fmtRelative, fmtSize, MISSING, plural, workerIndex, workerTag } from "../format.js";
+import { fmtDate, fmtDateTime, fmtDay, fmtDecimal, fmtDuration, fmtInt, fmtRelative, fmtSize, MISSING, plural, workerIndex, workerTag } from "../format.js";
 import { applySession, isActive, refreshSession, session } from "../store.js";
 import { button, callout, empty, eqGlyph, keycap, linkButton, panel, skeleton, stateBadge, toast, transport, withBusy } from "../ui.js";
 
@@ -159,6 +159,8 @@ export function mount(root) {
   // Configured channels and worker count (GET /api/config): the idle list and the fallback
   // when a session used the configured worker count.
   let configured = null;
+  // Stored resume points by channel id (GET /api/stats), read again when a session ends.
+  let resumePoints = null;
 
   // Deck
   const badge = stateBadge("idle");
@@ -555,6 +557,39 @@ export function mount(root) {
     return h("span", { class: "stat" }, h("b", null, fmtInt(value)), h("span", { class: "micro" }, label));
   }
 
+  /** Where the next session picks this channel up. */
+  function resumeLines(channel) {
+    const line = (text) => h("span", { class: "chan-id", title: text }, text);
+    if (!resumePoints) return [line("Resumes from its last checkpoint")];
+    const point = resumePoints.get(String(channel));
+    if (!point || point.last_safe_message_id === null) {
+      return [line(configured?.dateFrom ? `First scan, starts from ${fmtDay(configured.dateFrom)}` : "First scan, starts from the oldest message")];
+    }
+    const track = point.last_track;
+    const details = [`Last activity ${fmtDateTime(point.last_activity)}`];
+    if (point.files_after_checkpoint > 0) {
+      details.push(`${fmtInt(point.files_after_checkpoint)} more ${plural(point.files_after_checkpoint, "file")} already saved past this point`);
+    }
+    return [
+      line(track ? `Resumes after ${fmtDate(track.publish_date)}, ${track.filename}` : `Resumes after message ${point.last_safe_message_id}`),
+      line(details.join(" · ")),
+    ];
+  }
+
+  function loadResumePoints() {
+    api
+      .stats()
+      .then((data) => {
+        if (disposed) return;
+        resumePoints = new Map((data?.channels ?? []).map((channel) => [String(channel.channel_id), channel]));
+        channelsSignature = null;
+        render(session.get());
+      })
+      .catch(() => {
+        // Context only: the list falls back to a generic line.
+      });
+  }
+
   function renderChannels(status) {
     const done = status.channels_done ?? [];
     const active = isActive(status);
@@ -592,7 +627,7 @@ export function mount(root) {
         "div",
         { class: "chan" },
         h("span", { class: "chan-glyph", "data-tone": "ok" }, icon("check-bold", { size: "0.875rem" })),
-        h("div", { class: "chan-main" }, h("span", { class: "chan-title" }, item.channel_title || item.channel_name), h("span", { class: "chan-id mono" }, item.channel_name)),
+        h("div", { class: "chan-main" }, h("span", { class: "chan-title" }, item.channel_title || item.channel_name), h("span", { class: "chan-id mono" }, item.channel_name), !active && resumeLines(item.channel_name)),
         h("div", { class: "chan-stats" }, stat(item.files_queued, "queued"), stat(item.files_found, "found"), stat(item.messages_processed, "messages")),
       ),
     );
@@ -617,7 +652,8 @@ export function mount(root) {
             "div",
             { class: "chan-main" },
             h("span", { class: "chan-title mono" }, partial),
-            h("span", { class: "chan-id" }, "Partially scanned, resumes from its last checkpoint"),
+            h("span", { class: "chan-id" }, "Partially scanned"),
+            resumeLines(partial),
           ),
           h("span", { class: "chan-state", "data-tone": "skip" }, status.state === "failed" ? "Interrupted" : "Stopped"),
         ),
@@ -681,7 +717,7 @@ export function mount(root) {
           "div",
           { class: "chan" },
           h("span", { class: "chan-glyph chan-order", "data-tone": "muted" }, index + 1),
-          h("div", { class: "chan-main" }, h("span", { class: "chan-title mono" }, channel), h("span", { class: "chan-id" }, "Resumes from its last checkpoint")),
+          h("div", { class: "chan-main" }, h("span", { class: "chan-title mono" }, channel), resumeLines(channel)),
         ),
       ),
     );
@@ -776,14 +812,22 @@ export function mount(root) {
     if (next === "ended") renderSummary(status);
   }
 
-  const unsubscribe = session.subscribe(render);
+  let wasActive = isActive(session.get().status);
+  const unsubscribe = session.subscribe((state) => {
+    const active = isActive(state.status);
+    if (wasActive && !active) loadResumePoints();
+    wasActive = active;
+    render(state);
+  });
   render(session.get());
+  loadResumePoints();
   api
     .config()
     .then((data) => {
       if (disposed) return;
       const config = data?.config ?? {};
-      configured = { channels: (config.channels ?? []).map(String), workers: config.download?.concurrent_downloads ?? null };
+      configured = { channels: (config.channels ?? []).map(String), workers: config.download?.concurrent_downloads ?? null, dateFrom: config.filters?.date?.from ?? null };
+      channelsSignature = null;
       render(session.get());
     })
     .catch(() => {

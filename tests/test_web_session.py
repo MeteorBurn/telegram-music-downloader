@@ -230,7 +230,9 @@ class WebSessionStatisticsTests(unittest.IsolatedAsyncioTestCase):
         logging.shutdown()
         self.temp_dir.cleanup()
 
-    async def _track(self, file_tracker, downloads_dir, message_id, name):
+    async def _track(
+        self, file_tracker, downloads_dir, message_id, name, publish_date=None
+    ):
         audio_path = downloads_dir / name
         content = f"audio-{name}".encode()
         audio_path.write_bytes(content)
@@ -242,7 +244,7 @@ class WebSessionStatisticsTests(unittest.IsolatedAsyncioTestCase):
                 "file_size": len(content),
                 "type": "audio",
                 "mime_type": "audio/vnd.wave",
-                "publish_date": None,
+                "publish_date": publish_date,
                 "document_id": message_id,
                 "access_hash": 2,
                 "file_reference": b"ref",
@@ -281,6 +283,31 @@ class WebSessionStatisticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.manager.cleanup(), 1)
         statistics = await self.manager.statistics()
         self.assertEqual(statistics["totals"]["downloaded"], 1)
+
+    async def test_statistics_describe_the_resume_point(self):
+        manager = TrackerManager(str(self.output_dir))
+        message_tracker, file_tracker = manager.get_or_create_trackers(
+            "Synthetic Channel", "-100test"
+        )
+        message_tracker.mark_message_processed(3)
+        downloads_dir = manager.get_channel_download_dir("Synthetic Channel", "-100test")
+        downloads_dir.mkdir(parents=True, exist_ok=True)
+        published = "2026-09-29T03:34:14+00:00"
+        # Parallel workers finish out of order and past the checkpoint.
+        await self._track(file_tracker, downloads_dir, 5, "past.wav")
+        await self._track(file_tracker, downloads_dir, 2, "last.wav", published)
+        await self._track(file_tracker, downloads_dir, 1, "first.wav")
+        for entry in file_tracker.downloaded_files.values():
+            entry["download_date"] = f"2099-01-0{entry['message_id']}T00:00:00"
+        file_tracker.store.save_state()
+
+        channel = (await self.manager.statistics())["channels"][0]
+
+        self.assertEqual(
+            channel["last_track"], {"filename": "last.wav", "publish_date": published}
+        )
+        self.assertEqual(channel["files_after_checkpoint"], 1)
+        self.assertEqual(channel["last_activity"], "2099-01-05T00:00:00")
 
 
 class LogBufferTests(unittest.IsolatedAsyncioTestCase):

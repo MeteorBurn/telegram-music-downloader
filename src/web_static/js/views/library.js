@@ -2,7 +2,7 @@
 
 import { api } from "../api.js";
 import { fileName, h, icon, pathText, setText } from "../dom.js";
-import { fmtDateTime, fmtDay, fmtInt, fmtRelative, fmtSize, fmtSizeText, MISSING, plural } from "../format.js";
+import { fmtDate, fmtDateTime, fmtDay, fmtInt, fmtRelative, fmtSize, fmtSizeText, MISSING, plural } from "../format.js";
 import { isActive, session } from "../store.js";
 import { button, callout, confirmDialog, empty, linkButton, panel, skeleton, toast, withBusy } from "../ui.js";
 
@@ -153,12 +153,17 @@ export function mount(root) {
           h("div", { class: "share" }, h("span", { class: "share-bar", style: { "--share": share.toFixed(4) }, "aria-hidden": "true" }), h("span", { class: "mono num" }, `${Math.round(share * 100)}%`)),
         ),
         h("td", { class: "col-num", "data-label": "Blacklisted" }, fmtInt(channel.blacklisted)),
-        h("td", { class: "col-num mono", "data-label": "Checkpoint" }, channel.last_safe_message_id ?? MISSING),
+        h(
+          "td",
+          { class: "col-num mono", "data-label": "Checkpoint", title: channel.last_track?.filename },
+          channel.last_track ? `${fmtDate(channel.last_track.publish_date)} · ` : "",
+          channel.last_safe_message_id ?? MISSING,
+        ),
       );
     });
     return panel({
       title: "Channels",
-      note: "Checkpoint is the last message id that is safe to resume after.",
+      note: "Checkpoint is the last message id that is safe to resume after, with the date of the last track saved before it.",
       body: h(
         "table",
         { class: "table" },

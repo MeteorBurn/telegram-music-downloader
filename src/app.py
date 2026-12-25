@@ -328,6 +328,19 @@ def collect_statistics(
                 }
             )
 
+        last_track = max(
+            (
+                entry
+                for entry in downloaded_entries
+                if entry["message_id"] <= (last_safe_message_id or 0)
+            ),
+            key=lambda entry: entry["message_id"],
+            default=None,
+        )
+        activity_dates = [entry.get("download_date") for entry in downloaded_entries]
+        if message_tracker:
+            activity_dates.append(message_tracker.store.state.last_updated)
+
         total_downloaded += file_stats["total_downloaded_files"]
         total_blacklisted += file_stats["total_blacklisted_files"]
         total_size_mb += channel_size_mb
@@ -338,6 +351,17 @@ def collect_statistics(
                 "downloaded": file_stats["total_downloaded_files"],
                 "blacklisted": file_stats["total_blacklisted_files"],
                 "last_safe_message_id": last_safe_message_id,
+                "last_track": {
+                    "filename": last_track.get("filename"),
+                    "publish_date": last_track.get("publish_date"),
+                }
+                if last_track
+                else None,
+                "files_after_checkpoint": sum(
+                    entry["message_id"] > (last_safe_message_id or 0)
+                    for entry in downloaded_entries
+                ),
+                "last_activity": max(filter(None, activity_dates), default=None),
                 "total_size_mb": round(channel_size_mb, 1),
             }
         )
