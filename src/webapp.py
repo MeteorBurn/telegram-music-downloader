@@ -130,6 +130,14 @@ def create_app(
                 )
         return await call_next(request)
 
+    @app.middleware("http")
+    async def revalidate_static_files(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/static/"):
+            # Otherwise browsers may mix cached modules with updated ones.
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
 
     @app.exception_handler(ApiError)
