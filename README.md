@@ -1,7 +1,7 @@
 # 🎵 Telegram Music Downloader
 
 > **Bring your Telegram music collection to disk.**
-> Multiple channels · Parallel downloads · Flexible filters · Organized folders
+> Multiple channels · Parallel downloads · Flexible filters · Browser or terminal
 
 Download audio and document attachments from Telegram channels and groups you can
 access. Choose the formats you want, give your files useful names, and pick up
@@ -14,7 +14,8 @@ scanning where the previous run left off.
 | | What you can do |
 |---|---|
 | 📥 **Collect from multiple channels** | Keep each channel's downloads in its own folder |
-| ⚡ **Download in parallel** | Choose the worker count and pace of download attempts |
+| ⚡ **Download in parallel** | Each worker uses its own Telegram connection for higher total speed |
+| 🖥️ **Use your browser** | Start, stop, follow and configure downloads in a local web UI |
 | 🔍 **Choose what to keep** | Filter by format, size, date and track duration |
 | 🏷️ **Make filenames your own** | Use templates and optional track-name cleanup |
 | 🔄 **Continue later** | Resume scanning from the saved message checkpoint |
@@ -24,7 +25,7 @@ scanning where the previous run left off.
 
 ## 🚀 Quick Start
 
-You'll need **Python 3.9+**, Telegram API credentials from
+You'll need **Python 3.10+**, Telegram API credentials from
 [my.telegram.org](https://my.telegram.org), and access to your chosen channels.
 For duration filtering when Telegram has no usable audio duration, you'll also
 need **FFmpeg's `ffprobe` on `PATH`**.
@@ -34,7 +35,7 @@ need **FFmpeg's `ffprobe` on `PATH`**.
 **Windows · PowerShell**
 
 ```powershell
-git clone https://github.com/MeteorBurn/TelegramDownloader.git telegram-music-downloader
+git clone https://github.com/MeteorBurn/telegram-music-downloader.git
 cd telegram-music-downloader
 
 python -m venv venv
@@ -82,6 +83,9 @@ including the minus sign. The local file is ignored by Git.
 
 ### 🎧 3. Start downloading
 
+Prefer a browser? On Windows, double-click **`start_web.cmd`** and see [Web UI](#️-web-ui).
+In a terminal:
+
 ```powershell
 python src/main.py --max-files 20
 ```
@@ -125,7 +129,7 @@ download:
   output_dir: "./data/downloads"
   timeout_between_messages: 0.3  # Pause between scanned messages, in seconds
   max_files_per_run: 100         # Newly queued tasks across all channels; 0 = no limit
-  concurrent_downloads: 5        # Concurrent asyncio workers
+  concurrent_downloads: 5        # Workers, each with its own Telegram connection
   max_queue_size: 100            # Waiting-queue capacity
   worker_timeout: 300           # Present in config, but not used by the runtime
   rate_limit:
@@ -195,7 +199,9 @@ Start with the supplied worker count, or try `--workers 1` for an unstable conne
 attempts; they do not limit every Telegram request or the transfer speed in MB/s.
 
 Each worker downloads over its own connection, because Telegram limits the speed of a
-single connection. If Telegram asks to slow down, the worker waits and continues.
+single connection. More workers raise the total speed only up to a point: in a test with
+one account, three workers reached about 13 MB/s and five about 15 MB/s. If Telegram asks
+to slow down, the worker waits and continues.
 
 `max_queue_size` controls how many files can wait for a worker. Scanning pauses when
 that queue fills up.
@@ -265,6 +271,12 @@ log. `--progress` cannot connect to a download running in another terminal; use
 Prefer a browser to the terminal? The same downloader ships with a local web UI.
 Its dependencies (`fastapi` and `uvicorn`) are already in `requirements.txt`.
 
+**On Windows**, double-click **`start_web.cmd`** in the project folder. It starts the server
+and opens the page; if the server is already running, it only opens the page. Keep its
+window open, because closing it stops the server.
+
+**From a terminal**, on any system:
+
 ```powershell
 python src/main.py --web
 # Or pick another address or port.
@@ -276,7 +288,7 @@ Then open **http://127.0.0.1:8766** (or the address printed at startup).
 
 | View | What it does |
 |---|---|
-| **Dashboard** | Start a session (optional file limit and workers), stop it, follow live progress and results, and see where each channel resumes |
+| **Dashboard** | Start a session (optional file limit and workers), stop it, and follow live progress and active downloads. Between sessions, see results and where each channel resumes |
 | **Library** | Stored per-channel counts, sizes, checkpoints and the 50 most recent downloads; run cleanup |
 | **Logs** | Live session log, streamed from the server |
 | **Settings** | Edit credentials, channels, download, naming, filter and logging settings |
@@ -469,6 +481,8 @@ such as statistics and summaries can still appear in the terminal.
 | **Could not determine duration** | Make sure `ffprobe` is on `PATH`, then read its error in the log |
 | **Flood or timeout errors** | Lower the worker count or attempt rate; check `[BLACKLIST]` entries |
 | **Files still missing after cleanup** | Cleanup updates records, but does not rescan older messages |
+| **Access denied on `.json` state files (Windows)** | Your account needs Modify permission on the output folder. This can happen after reinstalling Windows or running the app as administrator |
+| **Web UI port already in use** | Another app uses it; start with `--web --port N` |
 | **No active session with `--progress`** | This command cannot watch another process; use `--stats` for saved counts |
 
 ---

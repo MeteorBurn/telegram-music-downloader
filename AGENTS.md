@@ -2,7 +2,7 @@
 
 ## Project and source map
 
-Python 3.9+ CLI for downloading Telegram document media, including audio, through
+Python 3.10+ CLI for downloading Telegram document media, including audio, through
 Telethon. Channels are scanned sequentially; downloads run in concurrent `asyncio`
 tasks. Runtime state is per-channel JSON. User setup and options are in [README.md](README.md).
 
