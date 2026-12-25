@@ -81,7 +81,7 @@ _SOURCE = re.compile(
     re.IGNORECASE,
 )
 _AUDIO_EXTENSIONS = {
-    ".mp3", ".wav", ".flac", ".aiff", ".aif", ".m4a", ".ogg", ".opus", ".aac"
+    ".mp3", ".wav", ".wave", ".flac", ".aiff", ".aif", ".m4a", ".ogg", ".opus", ".aac"
 }
 _INVALID_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESERVED_FILENAME = re.compile(
@@ -338,7 +338,10 @@ def _remove_repeated_extension(text: str, extension: str) -> str:
     extension = extension.casefold()
     if extension not in _AUDIO_EXTENSIONS:
         return text
-    aliases = {".aif", ".aiff"} if extension in {".aif", ".aiff"} else {extension}
+    aliases = next(
+        (pair for pair in ({".aif", ".aiff"}, {".wav", ".wave"}) if extension in pair),
+        {extension},
+    )
     pattern = "(?:" + "|".join(re.escape(item) for item in sorted(aliases)) + ")+$"
     return re.sub(pattern, "", text, flags=re.IGNORECASE)
 

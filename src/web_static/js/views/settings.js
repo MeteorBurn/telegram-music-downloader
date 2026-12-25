@@ -6,7 +6,7 @@ import { plural } from "../format.js";
 import { channels, isActive, refreshChannels, session } from "../store.js";
 import { button, callout, channelLabel, iconButton, keycap, segmented, skeleton, switchControl, toast, uid, withBusy } from "../ui.js";
 
-const FORMAT_SUGGESTIONS = [".flac", ".wav", ".aiff", ".aif", ".m4a", ".dsf", ".ape", ".wv", ".mp3"];
+const FORMAT_SUGGESTIONS = [".flac", ".wav", ".wave", ".aiff", ".aif", ".m4a", ".dsf", ".ape", ".wv", ".mp3"];
 const TEMPLATE_TOKENS = ["original_name", "message_id", "publish_date", "download_date", "artist", "title", "duration", "file_size", "mime_type"];
 const LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR"];
 

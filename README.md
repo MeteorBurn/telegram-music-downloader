@@ -143,7 +143,7 @@ normalize_track_names: false
 
 filters:
   file_types: ["audio", "document"]
-  formats: [".flac", ".wav", ".aiff", ".aif", ".m4a", ".dsf", ".ape", ".wv", ".mp3"]
+  formats: [".flac", ".wav", ".wave", ".aiff", ".aif", ".m4a", ".dsf", ".ape", ".wv", ".mp3"]
   size:
     min_mb: 1                   # Minimum file size, in MiB
     max_mb: 500                 # Maximum file size, in MiB

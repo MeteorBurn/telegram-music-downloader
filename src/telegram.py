@@ -356,6 +356,8 @@ class MessageParser:
             "audio/flac": "flac",
             "audio/wav": "wav",
             "audio/x-wav": "wav",
+            "audio/wave": "wav",
+            "audio/vnd.wave": "wav",
             "audio/aiff": "aiff",
             "audio/x-aiff": "aiff",
             "audio/mp4": "m4a",
