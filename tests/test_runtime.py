@@ -902,15 +902,18 @@ class DownloadIntegrityTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir:
             downloader = self._build_downloader(FakeDownloadClient(), temp_dir)
-            request = {**build_media_info(7), "filename": "Ж" * 300 + ".flac"}
+            request = {**build_media_info(7), "filename": "漢" * 300 + ".flac"}
             for name_length in (len, bytes_like_linux):
                 with patch("download._name_length", name_length):
                     name = downloader._generate_filename(request)
                     renamed = downloader._add_message_id(Path(temp_dir) / name, 7).name
+                    part = downloader._build_part_path(Path(temp_dir) / name, 7).name
                 self.assertIn(name_length(name), (254, 255))
-                self.assertTrue(name.endswith("Ж.flac"))
+                self.assertTrue(name.endswith("漢.flac"))
                 self.assertLessEqual(name_length(renamed), 255)
                 self.assertTrue(renamed.endswith("__7.flac"))
+                self.assertLessEqual(name_length(part), 255)
+                self.assertTrue(part.endswith(".7.flac.part"))
 
     async def test_same_name_never_replaces_another_track(self):
         contents = {1: b"first-track", 2: b"second-track-is-longer", 3: b"third"}

@@ -234,7 +234,9 @@ class TelegramDownloader:
         """Bound every part so the scratch name fits a 255-character path component."""
         stem = file_path.stem[:MAX_PART_STEM_LENGTH]
         extension = file_path.suffix[:MAX_PART_EXTENSION_LENGTH]
-        return file_path.with_name(f"{stem}.{message_id}{extension}{PART_SUFFIX}")
+        return file_path.with_name(
+            _fit_name(stem, f".{message_id}{extension}{PART_SUFFIX}")
+        )
 
     def _discard_part_file(self, part_path: Path) -> None:
         try:
