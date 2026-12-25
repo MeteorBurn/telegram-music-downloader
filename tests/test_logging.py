@@ -32,7 +32,7 @@ from runtime import (
     RateLimiter,
     WorkerPool,
 )
-from state import DownloadStateStore, MessageTracker, TrackerManager
+from state import MessageTracker, TrackerManager
 from telegram import (
     DocumentAttributeFilename,
     PasswordHashInvalidError,
@@ -434,7 +434,7 @@ class LoggingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.output_dir / "Synthetic_Channel_-100test" / "download_state.json"
         )
         broken_state.write_text("{broken json", encoding="utf-8")
-        DownloadStateStore(str(broken_state), "-100test")
+        TrackerManager(str(self.output_dir)).load_existing_trackers()
 
         media_filter = MediaFilter(config)
         media_filter.should_process_media(
@@ -472,7 +472,7 @@ class LoggingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[BLACKLIST] Message 7 blacklisted: timeout", log_content)
         self.assertIn("[BLACKLIST] Message 7 removed from blacklist", log_content)
         self.assertIn("Failed to load state from", log_content)
-        self.assertIn("[WARN] Starting with empty state", log_content)
+        self.assertIn("the file is damaged", log_content)
         self.assertIn("[FILTER] format: [.mp3] bad.mp3", log_content)
         self.assertIn("Missing Telegram locator fields for message 9", log_content)
 

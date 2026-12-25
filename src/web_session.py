@@ -4,7 +4,12 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
-from app import SessionRunner, cleanup_missing_entries, collect_statistics
+from app import (
+    SessionRunner,
+    cleanup_missing_entries,
+    collect_statistics,
+    count_missing_entries,
+)
 from channels import create_media_filter
 from config import ConfigLoader
 from logger import emit_session_message, get_logger, log_exception
@@ -213,10 +218,21 @@ class WebSessionManager:
             )
         )
 
+    async def cleanup_preview(self) -> Dict[str, int]:
+        self._ensure_cleanup_available()
+        return await asyncio.to_thread(self._cleanup_preview)
+
+    def _cleanup_preview(self) -> Dict[str, int]:
+        config = ConfigLoader(self.config_path)
+        return count_missing_entries(TrackerManager(config.get_download_dir()))
+
     async def cleanup(self) -> int:
+        self._ensure_cleanup_available()
+        return await asyncio.to_thread(self._cleanup)
+
+    def _ensure_cleanup_available(self) -> None:
         if self.is_running():
             raise SessionBusyError("Cleanup is not available while a session runs")
-        return await asyncio.to_thread(self._cleanup)
 
     def _cleanup(self) -> int:
         config = ConfigLoader(self.config_path)

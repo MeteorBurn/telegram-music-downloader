@@ -122,12 +122,6 @@ def get_channel_directory(
     return Path(base_dir) / create_channel_folder_name(channel_title, channel_id)
 
 
-def get_channel_downloads_dir(
-    base_dir: Union[str, Path], channel_title: str, channel_id: Union[str, int]
-) -> Path:
-    return get_channel_directory(base_dir, channel_title, channel_id) / "downloads"
-
-
 def get_channel_state_path(
     base_dir: Union[str, Path],
     channel_title: str,

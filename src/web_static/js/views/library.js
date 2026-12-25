@@ -74,23 +74,28 @@ export function mount(root) {
   }
 
   async function onCleanup() {
-    const confirmed = await confirmDialog({
-      title: "Remove missing entries?",
-      body: [
-        "Entries whose files are no longer on disk are removed from the download registry.",
-        "No media is deleted. The blacklist and the scan checkpoints stay exactly as they are.",
-      ],
-      confirmLabel: "Clean up registry",
-      cancelLabel: "Keep registry",
-      tone: "warn",
-      iconName: "broom",
-      confirmVariant: "primary",
-    });
-    if (!confirmed) return;
     await withBusy(cleanupButton, async () => {
       try {
-        const result = await api.cleanup();
-        const removed = Number(result?.removed ?? 0);
+        const { missing, total } = await api.cleanupPreview();
+        if (disposed) return;
+        let removed = 0;
+        if (missing > 0) {
+          const confirmed = await confirmDialog({
+            title: "Remove missing entries?",
+            body: [
+              `${fmtInt(missing)} of ${fmtInt(total)} registry entries will be removed because their files are no longer on disk. A backup copy of each registry is kept beside it.`,
+              "No media is deleted. The blacklist and the scan checkpoints stay exactly as they are.",
+            ],
+            confirmLabel: "Clean up registry",
+            cancelLabel: "Keep registry",
+            tone: "warn",
+            iconName: "broom",
+            confirmVariant: "primary",
+          });
+          if (!confirmed) return;
+          const result = await api.cleanup();
+          removed = Number(result?.removed ?? 0);
+        }
         cleanupResult.replaceChildren(
           removed > 0
             ? callout({ tone: "ok", role: "status", title: `Removed ${fmtInt(removed)} registry ${plural(removed, "entry", "entries")}`, text: "The files were already gone from disk. Media and checkpoints were not touched." })

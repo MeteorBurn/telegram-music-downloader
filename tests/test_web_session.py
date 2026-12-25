@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -168,6 +169,8 @@ class WebSessionManagerTests(unittest.IsolatedAsyncioTestCase):
             await manager.start()
         with self.assertRaises(SessionBusyError):
             await manager.cleanup()
+        with self.assertRaises(SessionBusyError):
+            await manager.cleanup_preview()
 
         status = json.loads(json.dumps(manager.status()))
         self.assertEqual(status["state"], "running")
@@ -283,6 +286,37 @@ class WebSessionStatisticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.manager.cleanup(), 1)
         statistics = await self.manager.statistics()
         self.assertEqual(statistics["totals"]["downloaded"], 1)
+
+    async def test_cleanup_counts_and_backs_up_before_removing(self):
+        manager = TrackerManager(str(self.output_dir))
+        _, file_tracker = manager.get_or_create_trackers("Synthetic Channel", "-100test")
+        downloads_dir = manager.get_channel_download_dir("Synthetic Channel", "-100test")
+        downloads_dir.mkdir(parents=True, exist_ok=True)
+        paths = [
+            await self._track(file_tracker, downloads_dir, message_id, f"{message_id}.wav")
+            for message_id in (1, 2, 3)
+        ]
+        registry_path = file_tracker.tracker_file
+        registry = registry_path.read_bytes()
+
+        def backups():
+            return list(registry_path.parent.glob("download_state.json.*.bak"))
+
+        self.assertEqual(await self.manager.cleanup_preview(), {"missing": 0, "total": 3})
+        self.assertEqual(await self.manager.cleanup(), 0)
+        self.assertEqual(backups(), [])
+
+        paths[0].unlink()
+        paths[1].unlink()
+        self.assertEqual(await self.manager.cleanup_preview(), {"missing": 2, "total": 3})
+        with patch("state.shutil.copy2", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                await self.manager.cleanup()
+        self.assertEqual(registry_path.read_bytes(), registry)
+
+        self.assertEqual(await self.manager.cleanup(), 2)
+        self.assertEqual([path.read_bytes() for path in backups()], [registry])
+        self.assertEqual(await self.manager.cleanup_preview(), {"missing": 0, "total": 1})
 
     async def test_statistics_describe_the_resume_point(self):
         manager = TrackerManager(str(self.output_dir))

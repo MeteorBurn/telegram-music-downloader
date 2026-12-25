@@ -410,6 +410,7 @@ telegram-music-downloader/
 ```
 
 Folder names combine a cleaned-up channel title with the identifier from your config.
+If a channel is renamed in Telegram, the app keeps using its existing folder.
 Keep your output path and channel identifiers consistent between runs.
 
 ### 🔄 Continue a previous run
@@ -424,6 +425,12 @@ checkpoint, the start date is ignored for it.
 
 Run `python src/main.py --cleanup` to remove records for files that no longer exist.
 This updates the stored counts; it does not delete music or clear the blacklist.
+Before removing anything, the app saves a copy of the channel's `download_state.json`
+beside it, with the date and time in the name (`.bak`). The web UI also shows how many
+records will be removed and asks you to confirm.
+
+**To undo a cleanup**, close the app and put the `.bak` copy back under the name
+`download_state.json`. Records added since that cleanup are lost.
 
 > 📌 Cleanup and filter changes **do not rewind scanning**. There is no CLI command
 > to reset the checkpoint or automatically download missing historical files again.
@@ -441,8 +448,10 @@ This updates the stored counts; it does not delete music or clear the blacklist.
   beginning; there is no partial resume.
 - Ordinary download failures allow up to three attempts. Failures are not blacklisted,
   so a temporary network or rate-limit error does not lose the track permanently.
-- If a state file cannot be loaded, the app logs an error and starts with empty state.
-  It does not make a recovery backup. Inspect the affected JSON before continuing.
+- If a state file is damaged, the session stops with an error that names the file, and
+  the file is left unchanged. Repair it or restore a backup; removing it loses the
+  progress it holds.
+  Statistics and cleanup leave the channel out until then.
 - The current state files use schema version 2. Legacy `message_tracker.json` and
   `file_tracker.json` are not imported.
 

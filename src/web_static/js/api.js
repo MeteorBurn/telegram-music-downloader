@@ -91,6 +91,7 @@ export const api = {
   startSession: (options) => post("/api/session/start", options, { timeout: 30000 }),
   stopSession: () => post("/api/session/stop", {}),
   stats: () => get("/api/stats", { timeout: 30000 }),
+  cleanupPreview: () => get("/api/cleanup", { timeout: 60000 }),
   cleanup: () => post("/api/cleanup", {}, { timeout: 60000 }),
   config: () => get("/api/config"),
   saveConfig: (patch) => request("PUT", "/api/config", patch, { timeout: 30000 }),

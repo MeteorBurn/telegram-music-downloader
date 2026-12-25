@@ -1,12 +1,14 @@
 import asyncio
 import hashlib
 import json
-from dataclasses import asdict
+import os
+import shutil
+import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Generic, Optional, Type, TypeVar, Union
+from typing import Any, Callable, Dict, Generic, Optional, Type, TypeVar, Union
 
-from channels import get_channel_downloads_dir, get_channel_state_path
+from channels import get_channel_directory
 from logger import get_logger
 from models import DownloadRequest, DownloadState, ScanState
 
@@ -14,38 +16,66 @@ from models import DownloadRequest, DownloadState, ScanState
 T = TypeVar("T")
 
 HASH_CHUNK_SIZE = 1024 * 1024
+ACCESS_ATTEMPTS = 5
+ACCESS_RETRY_SECONDS = 0.05
+
+
+class StateFileError(RuntimeError):
+    """A state file exists but cannot be used."""
+
+
+def _retry_access(operation: Callable[[], T]) -> T:
+    # Windows denies access while another thread reads or replaces the same file.
+    for _ in range(ACCESS_ATTEMPTS - 1):
+        try:
+            return operation()
+        except PermissionError:
+            time.sleep(ACCESS_RETRY_SECONDS)
+    return operation()
+
+
+def _read_json(path: Path) -> Any:
+    # Parsing after the file is closed keeps the time it blocks a save short.
+    return json.loads(_retry_access(lambda: path.read_text(encoding="utf-8")))
 
 
 class JsonStateStore(Generic[T]):
     def __init__(self, file_path: str, logger_name: str = __name__):
         self.file_path = Path(file_path)
-        self.logger = get_logger()
         self.file_path.parent.mkdir(parents=True, exist_ok=True)
 
     def load(self, model_cls: Type[T], defaults: Dict[str, Any]) -> T:
-        if not self.file_path.exists():
-            return model_cls(**defaults)
-
         try:
-            with open(self.file_path, "r", encoding="utf-8") as handle:
-                payload = json.load(handle)
-            merged_payload = dict(defaults)
-            merged_payload.update(payload)
+            payload = _read_json(self.file_path)
+            if not isinstance(payload, dict):
+                raise TypeError("not a JSON object")
+            merged_payload = {**defaults, **payload}
+            for key, default in defaults.items():
+                if default is not None and not isinstance(
+                    merged_payload[key], type(default)
+                ):
+                    raise TypeError(f"{key} is not of type {type(default).__name__}")
             return model_cls(**merged_payload)
-        except Exception as exc:
-            self.logger.error(
-                f"[FAIL] Failed to load state from {self.file_path}: {exc}"
-            )
-            self.logger.warning("[WARN] Starting with empty state")
+        except FileNotFoundError:
             return model_cls(**defaults)
+        except OSError as exc:
+            # The contents may be fine, so do not suggest removing the file.
+            raise StateFileError(f"Failed to load state: {exc}") from exc
+        except (ValueError, TypeError) as exc:
+            raise StateFileError(
+                f"Failed to load state from {self.file_path}: the file is damaged ({exc}). "
+                "Repair it or restore a backup; removing it loses the saved progress."
+            ) from exc
 
     def save(self, state: T) -> None:
-        payload = asdict(state)
-        payload["last_updated"] = datetime.now().isoformat()
+        payload = {**vars(state), "last_updated": datetime.now().isoformat()}
         temp_file = self.file_path.with_suffix(".tmp")
         with open(temp_file, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2, ensure_ascii=False)
-        temp_file.replace(self.file_path)
+            # json.dump and indent both bypass the C encoder and stall the event loop.
+            handle.write(json.dumps(payload, ensure_ascii=False))
+            handle.flush()
+            os.fsync(handle.fileno())
+        _retry_access(lambda: temp_file.replace(self.file_path))
 
 
 class ScanStateStore(JsonStateStore[ScanState]):
@@ -322,23 +352,32 @@ class FileTracker:
             else 0,
         }
 
+    def find_missing_files(self) -> list[str]:
+        return [
+            file_hash
+            for file_hash, file_info in self.downloaded_files.items()
+            if not Path(file_info["file_path"]).exists()
+        ]
+
     def cleanup_missing_files(self) -> int:
-        removed_hashes = []
-        for file_hash, file_info in self.downloaded_files.items():
-            file_path = Path(file_info["file_path"])
-            if not file_path.exists():
-                removed_hashes.append(file_hash)
-                self.logger.info(
-                    f"[CLEANUP] Removing missing file from tracker: {file_info['filename']}"
-                )
+        missing_hashes = self.find_missing_files()
+        if not missing_hashes:
+            return 0
 
-        for file_hash in removed_hashes:
-            del self.store.state.downloaded_files[file_hash]
+        backup_path = self.tracker_file.with_name(
+            f"{self.tracker_file.name}.{datetime.now():%Y%m%d_%H%M%S}.bak"
+        )
+        shutil.copy2(self.tracker_file, backup_path)
+        self.logger.info(f"[CLEANUP] Registry backed up to {backup_path}")
 
-        if removed_hashes:
-            self.store.save_state()
+        for file_hash in missing_hashes:
+            file_info = self.store.state.downloaded_files.pop(file_hash)
+            self.logger.info(
+                f"[CLEANUP] Removing missing file from tracker: {file_info['filename']}"
+            )
+        self.store.save_state()
 
-        return len(removed_hashes)
+        return len(missing_hashes)
 
 
 def create_message_tracker(tracker_file: str, channel_id: str) -> MessageTracker:
@@ -354,6 +393,7 @@ class TrackerManager:
         self.base_download_dir = Path(base_download_dir)
         self.message_trackers: Dict[str, MessageTracker] = {}
         self.file_trackers: Dict[str, FileTracker] = {}
+        self._channel_dirs: Dict[str, Path] = {}
         self.logger = get_logger()
 
     def get_or_create_trackers(
@@ -368,14 +408,13 @@ class TrackerManager:
                 channel_id_str
             ]
 
-        scan_state_path = get_channel_state_path(
-            self.base_download_dir, channel_title, channel_id, "scan_state.json"
+        channel_dir = self._resolve_channel_dir(channel_title, channel_id_str)
+        message_tracker = create_message_tracker(
+            str(channel_dir / "scan_state.json"), channel_id_str
         )
-        download_state_path = get_channel_state_path(
-            self.base_download_dir, channel_title, channel_id, "download_state.json"
+        file_tracker = create_file_tracker(
+            str(channel_dir / "download_state.json"), channel_id_str
         )
-        message_tracker = create_message_tracker(str(scan_state_path), channel_id_str)
-        file_tracker = create_file_tracker(str(download_state_path), channel_id_str)
         self.message_trackers[channel_id_str] = message_tracker
         self.file_trackers[channel_id_str] = file_tracker
         self.logger.info(
@@ -386,9 +425,35 @@ class TrackerManager:
     def get_channel_download_dir(
         self, channel_title: str, channel_id: Union[str, int]
     ) -> Path:
-        return get_channel_downloads_dir(
+        return self._resolve_channel_dir(channel_title, str(channel_id)) / "downloads"
+
+    def _resolve_channel_dir(self, channel_title: str, channel_id: str) -> Path:
+        """Find the channel's folder; a renamed channel keeps its existing one."""
+        if channel_id in self._channel_dirs:
+            return self._channel_dirs[channel_id]
+
+        channel_dir = get_channel_directory(
             self.base_download_dir, channel_title, channel_id
         )
+        if not any(
+            (channel_dir / name).exists()
+            for name in ("scan_state.json", "download_state.json")
+        ):
+            matches = [
+                entry
+                for entry in self.discover_channel_state_entries()
+                if entry["channel_id"] == channel_id
+            ]
+            if matches:
+                channel_dir = max(matches, key=self._state_modified_at)[
+                    "channel_directory"
+                ]
+        self._channel_dirs[channel_id] = channel_dir
+        return channel_dir
+
+    def _state_modified_at(self, entry: Dict[str, Any]) -> float:
+        state_paths = (entry["scan_state_path"], entry["download_state_path"])
+        return max(path.stat().st_mtime for path in state_paths if path is not None)
 
     def discover_channel_state_entries(self) -> list[Dict[str, Any]]:
         entries = []
@@ -427,20 +492,20 @@ class TrackerManager:
         discovered = []
         for entry in self.discover_channel_state_entries():
             channel_id = entry["channel_id"]
-
             message_tracker = None
-            if entry["scan_state_path"] is not None:
-                message_tracker = create_message_tracker(
-                    str(entry["scan_state_path"]), channel_id
-                )
-                self.message_trackers[channel_id] = message_tracker
-
             file_tracker = None
-            if entry["download_state_path"] is not None:
-                file_tracker = create_file_tracker(
-                    str(entry["download_state_path"]), channel_id
-                )
-                self.file_trackers[channel_id] = file_tracker
+            try:
+                if entry["scan_state_path"] is not None:
+                    message_tracker = create_message_tracker(
+                        str(entry["scan_state_path"]), channel_id
+                    )
+                if entry["download_state_path"] is not None:
+                    file_tracker = create_file_tracker(
+                        str(entry["download_state_path"]), channel_id
+                    )
+            except StateFileError as exc:
+                self.logger.error(f"[FAIL] {exc}")
+                continue
 
             discovered.append(
                 {
@@ -457,9 +522,7 @@ class TrackerManager:
             return None
 
         try:
-            with open(state_path, "r", encoding="utf-8") as handle:
-                payload = json.load(handle)
-            return payload.get("channel_id")
+            return _read_json(state_path).get("channel_id")
         except Exception as exc:
             self.logger.warning(f"[WARN] Failed to read state file {state_path}: {exc}")
             return None

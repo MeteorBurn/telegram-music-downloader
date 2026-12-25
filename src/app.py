@@ -397,6 +397,18 @@ def collect_statistics(
     }
 
 
+def count_missing_entries(tracker_manager: TrackerManager) -> Dict[str, int]:
+    """Count the registry entries that cleanup would remove, without changing any."""
+    missing = 0
+    total = 0
+    for tracker_entry in tracker_manager.load_existing_trackers():
+        file_tracker = tracker_entry["file_tracker"]
+        if file_tracker:
+            missing += len(file_tracker.find_missing_files())
+            total += len(file_tracker.downloaded_files)
+    return {"missing": missing, "total": total}
+
+
 def cleanup_missing_entries(tracker_manager: TrackerManager, logger) -> int:
     """Remove registry entries whose files are missing; returns the removed count."""
     logger.info("[CLEANUP] Cleaning up trackers for all channels...")

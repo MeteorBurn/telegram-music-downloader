@@ -93,6 +93,9 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
 - Each channel has `scan_state.json`, `download_state.json` and a `downloads/` directory
   under `{sanitized_title}_{config_channel_id}`. Only the title is sanitized; the
   configured identifier is preserved. Discovery uses immediate children of `output_dir`.
+  Folders are never renamed: `TrackerManager` uses the current title's folder if it holds
+  a state file, otherwise the most recently modified folder with the same stored
+  `channel_id`. Get channel paths from `TrackerManager`, not from the title.
 - Both state stores currently default to `schema_version: 2`. Legacy
   `message_tracker.json` / `file_tracker.json` are not discovered or migrated.
 - `MessageTracker` commits only the contiguous prefix of registered messages whose
@@ -107,11 +110,15 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
   `blacklisted_message_ids` is per-channel. Do not describe it as a global deduplicator.
   Stored `filename`/`file_path` describe the registered file after naming/normalization;
   the original Telegram filename is not stored separately.
-- JSON writes use a sibling `.tmp` followed by `Path.replace()`. Keep atomic replacement.
-  Loading merges defaults with JSON; it does not validate schema versions. Load errors
-  log a failure and fall back to empty state without preserving a recovery copy.
-- `--cleanup` only removes missing-file registry entries. It does not delete media,
-  clear the blacklist, reset scan checkpoints or schedule re-downloads.
+- JSON writes use a sibling `.tmp`, `fsync` and `Path.replace()`. Keep atomic replacement.
+  Reads and the replace retry briefly on `PermissionError`: on Windows `/api/stats` and a
+  running session block each other. Loading merges defaults with JSON; it does not validate
+  schema versions. A missing file means empty state; a damaged one raises `StateFileError`
+  and is never overwritten. Statistics and cleanup log it and leave that channel out.
+- `--cleanup` only removes missing-file registry entries, after copying the registry to
+  `download_state.json.<timestamp>.bak`. It does not delete media, clear the blacklist,
+  reset scan checkpoints or schedule re-downloads. `GET /api/cleanup` returns the counts
+  (`missing`, `total`) without changing anything, or 409 while a session runs.
 - `--stats` reads stored counts from all discovered channel folders, including channels
   absent from the current config; it does not validate file integrity. The web UI's resume
   point (`last_track`, `files_after_checkpoint`, `last_activity`) is derived from the same
@@ -244,9 +251,9 @@ git diff --check
 |---|---|
 | `tests/test_app.py` | Disk-backed stats/cleanup, standalone progress, duration config |
 | `tests/test_runtime.py` | Channel queueing/checkpoints, request conversion, metadata duration/fallback, normalization collision and retained paths, download integrity (truncated/interrupted transfers, incomplete-file replacement), retries, shutdown, locator |
-| `tests/test_state.py` | Persisted fields, corrupt-state fallback, safe checkpoint prefix and restart outcomes |
+| `tests/test_state.py` | Persisted fields, damaged-file errors, locked-file retries, renamed-channel folders, safe checkpoint prefix and restart outcomes |
 | `tests/test_logging.py` | Shared handlers, session transcript, concurrent writes, screen-only redraw, component log messages |
-| `tests/test_web_session.py` | Single active session, non-interactive auth failure, stop/cancel, statistics |
+| `tests/test_web_session.py` | Single active session, non-interactive auth failure, stop/cancel, statistics, cleanup count and backup |
 | `tests/test_web_config.py` | Validation errors, local-only diff writes, `filters.date.from` base rule, masked `api_hash` |
 | `tests/test_web_auth.py` | Phone/code/2FA flow, error codes and channel details with a fake client |
 

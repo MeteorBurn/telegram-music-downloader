@@ -217,6 +217,11 @@ def create_app(
     async def stats():
         return await sessions.statistics()
 
+    @app.get("/api/cleanup")
+    async def cleanup_preview():
+        ensure_not_running()
+        return await sessions.cleanup_preview()
+
     @app.post("/api/cleanup")
     async def cleanup(request: Request):
         await read_json_object(request, allow_empty=True)
