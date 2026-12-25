@@ -38,7 +38,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--host", default="127.0.0.1", help="Web UI bind address (with --web)"
     )
     parser.add_argument(
-        "--port", type=int, default=8765, help="Web UI port (with --web)"
+        "--port", type=int, default=8766, help="Web UI port (with --web)"
     )
     return parser
 

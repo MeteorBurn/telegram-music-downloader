@@ -249,7 +249,7 @@ in place. Set both limits to `0` for an unlimited run.
 | `--progress` | `-p` | Check in-process progress; a standalone run reports no active session |
 | `--web` | | Start the local web UI instead of a download |
 | `--host HOST` | | Web UI bind address; default: `127.0.0.1` |
-| `--port N` | | Web UI port; default: `8765` |
+| `--port N` | | Web UI port; default: `8766` |
 | `--help` | `-h` | Show command help |
 
 Use one utility mode at a time. These modes still read your config and write to the
@@ -271,7 +271,7 @@ python src/main.py --web
 python src/main.py --web --host 127.0.0.1 --port 9000
 ```
 
-Then open **http://127.0.0.1:8765** (or the address printed at startup).
+Then open **http://127.0.0.1:8766** (or the address printed at startup).
 `--config` works here too.
 
 | View | What it does |

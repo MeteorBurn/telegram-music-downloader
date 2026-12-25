@@ -318,7 +318,7 @@ def create_app(
     return app
 
 
-def run_web(config_path: str, host: str = "127.0.0.1", port: int = 8765) -> None:
+def run_web(config_path: str, host: str = "127.0.0.1", port: int = 8766) -> None:
     import uvicorn
 
     app = create_app(config_path, allowed_hosts=[host])

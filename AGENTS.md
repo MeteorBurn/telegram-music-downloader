@@ -181,7 +181,7 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
 
 ### Web UI
 
-- `src/main.py --web [--host] [--port]` calls `run_web()` (default `127.0.0.1:8765`).
+- `src/main.py --web [--host] [--port]` calls `run_web()` (default `127.0.0.1:8766`).
   There is no authentication. `TrustedHostMiddleware` allows `127.0.0.1`, `localhost`,
   `[::1]` plus the bound host when it isn't a wildcard. POST/PUT/DELETE under `/api`
   require `Content-Type: application/json` (else 415) as the CSRF guard; no CORS.
