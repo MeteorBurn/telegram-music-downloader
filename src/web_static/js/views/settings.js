@@ -684,9 +684,9 @@ export function mount(root) {
     let description = field.desc;
     if (field.kind === "dates") {
       description = [
-        "Only messages in this range are scanned. The start date is stored in the base config (",
+        "The start date only applies to the first scan of a channel; after that each session resumes from the channel's checkpoint. It is stored in the base config (",
         pathText(form.meta.base_path),
-        "), and a finished session moves it to its completion date.",
+        "). Messages after the end date are skipped.",
       ];
     }
     const error = h("p", { class: "setting-error", id: ids.error, role: "alert", hidden: true });

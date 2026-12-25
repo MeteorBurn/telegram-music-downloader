@@ -69,7 +69,9 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
 ### Scan and queue
 
 - `MessageParser.parse_messages()` uses `reverse=True`, then `min_id` for a saved
-  checkpoint or `offset_date` for the configured start date. Checkpoints take precedence.
+  checkpoint or `offset_date` for the configured start date. Checkpoints take precedence:
+  `MediaFilter` also ignores `filters.date.from` while resuming, otherwise it would skip
+  new messages and move the checkpoint past them. Sessions never rewrite the date.
 - `ChannelProcessor` registers messages in scan order. No media, invalid locator and
   pre-download filter rejection produce `skipped`; queued messages finish via callbacks.
 - Session limits count newly queued tasks across all channels, including tasks later
@@ -187,7 +189,7 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
 - `WebConfigService.update()` validates first, then writes to the sibling
   `local_config.yaml` only values that differ from the base (equal values are removed).
   `filters.date.from` is never stored locally: it goes to the base via
-  `ConfigLoader.set_date_from()`, because completed sessions advance it there. Writes are
+  `ConfigLoader.set_date_from()`. Writes are
   atomic (`.tmp` + `replace`); a reload failure restores both files. The plain
   `api_hash` is never returned; an empty one keeps the current value.
 - Tests inject fake services/clients and temporary configs; they must never open, copy or

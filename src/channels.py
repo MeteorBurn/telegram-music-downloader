@@ -167,7 +167,7 @@ class MediaFilter:
         self.date_filter = self.config.get_date_filter()
         self.duration_filter = self.config.get_duration_filter()
 
-    def should_process_media(self, media_info) -> bool:
+    def should_process_media(self, media_info, resuming: bool = False) -> bool:
         try:
             parsed_message = ParsedMessage.from_payload(media_info)
             filename = parsed_message.filename or "unknown"
@@ -192,7 +192,7 @@ class MediaFilter:
                 self.logger.info(f"[FILTER] size: {size_details} {filename}")
                 return False
 
-            date_details = self._get_date_filter_details(parsed_message)
+            date_details = self._get_date_filter_details(parsed_message, resuming)
             if date_details is not None:
                 self.logger.info(f"[FILTER] date: {date_details} {filename}")
                 return False
@@ -248,7 +248,9 @@ class MediaFilter:
 
         return None
 
-    def _get_date_filter_details(self, media_info: ParsedMessage) -> Optional[str]:
+    def _get_date_filter_details(
+        self, media_info: ParsedMessage, resuming: bool
+    ) -> Optional[str]:
         message_date = media_info.publish_date
         if not message_date:
             return None
@@ -264,7 +266,9 @@ class MediaFilter:
 
         message_date_str = message_date.date().isoformat()
 
-        date_from = self.date_filter.get("from")
+        # Once a checkpoint exists it alone decides where the scan starts; applying
+        # the start date too would skip new messages for good.
+        date_from = None if resuming else self.date_filter.get("from")
         if date_from and message_date.date() < date_from.date():
             date_from_str = date_from.date().isoformat()
             return f"[{date_from_str} > {message_date_str}]"
@@ -377,7 +381,9 @@ class ChannelProcessor:
                     )
                     continue
 
-                if not self.media_filter.should_process_media(parsed_message):
+                if not self.media_filter.should_process_media(
+                    parsed_message, resuming=bool(context.last_processed_id)
+                ):
                     context.message_tracker.mark_message_outcome(message_id, "skipped")
                     continue
 

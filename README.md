@@ -148,7 +148,7 @@ filters:
     min_sec: 180                # 3 minutes
     max_sec: 900                # 15 minutes
   date:
-    from: "2026-01-01"          # First publication date to include
+    from: "2026-01-01"          # Where the first scan of a channel starts
     to: "2026-12-31"            # Last publication date to include
 
 logging:
@@ -166,7 +166,7 @@ logging:
 | **Type** | `audio` accepts audio MIME types; `document` accepts other Telegram document attachments |
 | **Format** | Use extensions such as `.flac` or `.mp3`; matching ignores case |
 | **Size** | Set `min_mb` and `max_mb`; values use MiB, shown as MB in the app |
-| **Date** | Use quoted dates like `"2026-01-01"`; `null` removes a bound |
+| **Date** | Use quoted dates like `"2026-01-01"`; `null` removes a bound. `from` only applies to a channel's first scan; later runs resume from its checkpoint |
 | **Duration** | Set `min_sec` and `max_sec`; both `null` disables the check |
 
 Size and duration bounds include their endpoints. An empty type or format list
@@ -286,8 +286,8 @@ is authorized; the web UI never prompts in the terminal.
 
 **Settings.** Saving writes your changes to `src/local_config.yaml` (beside the selected
 base config), keeping only values that differ from the base. The one exception is
-`filters.date.from`: it's written to the base config, because a completed session
-advances it there. Leave the API hash field empty to keep the current one.
+`filters.date.from`: it's written to the base config. Leave the API hash field empty
+to keep the current one.
 
 **Sessions.** Only one session runs at a time. While it runs, settings, cleanup and
 login changes are locked. **Stop** cancels it; the next run resumes from the saved
@@ -399,6 +399,8 @@ Keep your output path and channel identifiers consistent between runs.
 Run the same command again. Scanning continues after the saved checkpoint: the last
 message through which all earlier messages have finished processing. That includes
 skipped messages and ordinary failures, so those may not be tried again on the next run.
+You don't need to update `filters.date.from` between runs: once a channel has a
+checkpoint, the start date is ignored for it.
 
 ### 🧹 Clean up after deleting files
 

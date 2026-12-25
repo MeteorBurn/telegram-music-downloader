@@ -275,7 +275,7 @@ class ChannelFakeMediaFilter:
     def __init__(self, accepted_ids=None):
         self.accepted_ids = set(accepted_ids or [])
 
-    def should_process_media(self, media_info):
+    def should_process_media(self, media_info, resuming=False):
         message_id = (
             media_info.message_id
             if hasattr(media_info, "message_id")

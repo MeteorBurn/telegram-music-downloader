@@ -192,11 +192,6 @@ class ConfigLoader:
             "to": datetime.strptime(date_to, "%Y-%m-%d") if date_to else None,
         }
 
-    def update_date_from(self) -> str:
-        completion_date = datetime.now().strftime("%Y-%m-%d")
-        self.set_date_from(completion_date)
-        return completion_date
-
     def set_date_from(self, value: Optional[str]) -> None:
         if value is not None:
             datetime.strptime(value, "%Y-%m-%d")

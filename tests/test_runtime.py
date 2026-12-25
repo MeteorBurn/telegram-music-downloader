@@ -53,7 +53,7 @@ class FakeMediaFilter:
     def __init__(self, accepted_message_ids=None):
         self.accepted_message_ids = set(accepted_message_ids or [])
 
-    def should_process_media(self, media_info):
+    def should_process_media(self, media_info, resuming=False):
         if isinstance(media_info, dict):
             message_id = media_info["message_id"]
         else:
@@ -250,6 +250,50 @@ class ChannelProcessorTests(unittest.IsolatedAsyncioTestCase):
                             "completed", None, {"status": "success"}
                         )
                     self.assertEqual(tracker.get_last_processed_id(), len(messages))
+
+    async def test_start_date_only_limits_the_first_scan(self):
+        messages = [
+            {
+                **build_media_info(message_id),
+                "has_media": True,
+                "publish_date": datetime(2026, 9, 16, tzinfo=timezone.utc),
+                "document_id": message_id + 100,
+                "access_hash": message_id + 1000,
+                "file_reference": b"ref",
+            }
+            for message_id in (1, 2)
+        ]
+        for checkpoint, expected_ids in ((None, []), (1, [2])):
+            with self.subTest(checkpoint=checkpoint):
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    config = FakeDownloadConfig(temp_dir)
+                    config.get_date_filter = lambda: {
+                        "from": datetime(2026, 9, 17),
+                        "to": None,
+                    }
+                    tracker_manager = TrackerManager(temp_dir)
+                    if checkpoint is not None:
+                        tracker, _ = tracker_manager.get_or_create_trackers(
+                            "Synthetic Channel", "-100test"
+                        )
+                        tracker.mark_message_processed(checkpoint)
+                    coordinator = FakeDownloadCoordinator()
+                    processor = ChannelProcessor(
+                        FakeParser(messages),
+                        MediaFilter(config),
+                        tracker_manager,
+                        coordinator,
+                        logging.getLogger("channel_processor_test"),
+                    )
+
+                    await processor.process_channel(
+                        "-100test", SimpleNamespace(title="Synthetic Channel")
+                    )
+
+                    self.assertEqual(
+                        [request.message_id for request, _ in coordinator.queued_tasks],
+                        expected_ids,
+                    )
 
     async def test_process_channel_handles_skips_and_deferred_completion(self):
         messages = [

@@ -1,7 +1,6 @@
 import sys
 import tempfile
 import unittest
-from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -208,18 +207,8 @@ class WebConfigServiceTests(unittest.TestCase):
 
         self.assertFalse(self.local_path.exists())
 
-    def test_update_date_from_behavior_unchanged(self) -> None:
+    def test_set_date_from_can_clear_the_date(self) -> None:
         loader = ConfigLoader(str(self.base_path))
-
-        returned = loader.update_date_from()
-
-        today = datetime.now().strftime("%Y-%m-%d")
-        self.assertEqual(returned, today)
-        self.assertIn(
-            f'from: "{today}"  # date comment',
-            self.base_path.read_text(encoding="utf-8"),
-        )
-        self.assertEqual(loader._config["filters"]["date"]["from"], today)
 
         loader.set_date_from(None)
         self.assertIn("from: null  # date comment", self.base_path.read_text(encoding="utf-8"))
