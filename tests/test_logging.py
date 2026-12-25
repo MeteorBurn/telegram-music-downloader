@@ -698,26 +698,6 @@ class LoggingMessageCoverageTests(LoggingHarness):
         failed_task = await queue.get(timeout=0.1)
         queue.task_done(failed_task, outcome="failed", result={"status": "failed"})
 
-        retry_task = DownloadTask(
-            request=__import__("models").DownloadRequest.from_payload(
-                build_media_info(14)
-            )
-        )
-        await queue.put(retry_task)
-        retry_task = await queue.get(timeout=0.1)
-        self.assertTrue(await queue.retry_task(retry_task))
-
-        max_retry_task = DownloadTask(
-            request=__import__("models").DownloadRequest.from_payload(
-                build_media_info(15)
-            ),
-            attempts=2,
-            max_attempts=3,
-        )
-        await queue.put(max_retry_task)
-        max_retry_task = await queue.get(timeout=0.1)
-        self.assertFalse(await queue.retry_task(max_retry_task))
-
         callback_task = DownloadTask(
             request=__import__("models").DownloadRequest.from_payload(
                 build_media_info(16)
@@ -755,16 +735,6 @@ class LoggingMessageCoverageTests(LoggingHarness):
         with patch.object(queue._queue, "get", side_effect=RuntimeError("get boom")):
             self.assertIsNone(await queue.get(timeout=0.1))
 
-        failed_requeue = DownloadTask(
-            request=__import__("models").DownloadRequest.from_payload(
-                build_media_info(19)
-            )
-        )
-        await queue.put(failed_requeue)
-        failed_requeue = await queue.get(timeout=0.1)
-        with patch.object(queue, "put", new=AsyncMock(return_value=False)):
-            self.assertFalse(await queue.retry_task(failed_requeue))
-
         limiter = RateLimiter(requests_per_second=1.0, burst_size=1)
         await limiter.acquire("worker-a")
         with patch("runtime.asyncio.sleep", new=AsyncMock()) as sleep_mock:
@@ -777,13 +747,10 @@ class LoggingMessageCoverageTests(LoggingHarness):
             "Task test-channel_11 completed successfully",
             "Task test-channel_12 skipped",
             "Task test-channel_13 failed",
-            "Retrying task (attempt 1/3)",
-            "Task exceeded max attempts (3), marking as failed",
             "Task outcome callback failed: callback boom",
             "Download queue is full, cannot add more tasks",
             "Error adding task to queue: put boom",
             "Error getting task from queue: get boom",
-            "Failed to requeue task for retry, marking as critical",
             "Rate limit acquired for worker worker-a",
             "Rate limit hit for worker worker-a",
         )
@@ -801,9 +768,6 @@ class LoggingMessageCoverageTests(LoggingHarness):
 
             def task_done(self, *args, **kwargs):
                 return None
-
-            async def retry_task(self, _task):
-                return False
 
         worker = DownloadWorker(
             "worker_1",

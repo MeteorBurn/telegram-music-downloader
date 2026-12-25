@@ -83,16 +83,14 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
 - Session limits count newly queued tasks across all channels, including tasks later
   skipped or failed. The smaller positive config/CLI limit applies; zero adds no limit.
 - Queue identity is `(channel_id, message_id)`; priority starts at message ID.
-  Every download allows up to three attempts. `is_session_error()` separates failures of
-  the network, account or disk (also a missing base download directory) from failures of
-  one file. The worker retries a session error itself after `SESSION_ERROR_RETRY_SECONDS`,
-  because requeueing into a queue the scan keeps full would fail; then the outcome is
-  `critical`. Do not add errors one file can cause on its own: they would block the
-  channel at that file for ever. An ordinary failure ends as `failed`; its retry re-enters
-  the bounded queue through `DownloadQueue.RETRY_ENQUEUE_TIMEOUT`; keep that wait bounded,
-  because an unbounded `put` on a full queue deadlocks every worker against the scanner.
-  Retry accounting must balance
-  queue `put`, `task_done` and `join`; retries do not increment the session file count.
+  Every download allows up to three attempts. The worker repeats them itself after
+  `RETRY_DELAY_SECONDS`; do not requeue instead: a scan keeps the bounded queue full, so
+  workers waiting for a free place in it would block each other and the scanner.
+  `is_session_error()` separates failures of the network, account or disk (also a missing
+  base download directory), which end as `critical`, from failures of one file, which end
+  as `failed`. Do not add errors one file can cause on its own: they would block the
+  channel at that file for ever. Accounting must balance queue `put`, `task_done` and
+  `join`: one `task_done` per queued file, after its last attempt.
 - The shared rate limiter runs before each worker download attempt; a `skipped` outcome
   returns its token. It does not limit every Telethon request or file-transfer chunk.
 - Queue rejection raises in `ChannelProcessor`. Recorded queue critical failures raise in

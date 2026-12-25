@@ -446,10 +446,9 @@ records will be removed and asks you to confirm.
   expected size, in which case it is downloaded again. A file saved for another message
   with a different size is never replaced. Transfers restart from the beginning; there is
   no partial resume.
-- Each file gets up to three attempts. Failures are not blacklisted.
-- If the network, your Telegram login or the disk is the problem, the app waits 10 seconds
-  before each new attempt. If that does not help, the session stops with the reason, and
-  the next run downloads those files.
+- Each file gets up to three attempts, 10 seconds apart. Failures are not blacklisted.
+- If the network, your Telegram login or the disk is still the problem after that, the
+  session stops with the reason, and the next run downloads those files.
 - If a channel cannot be read to the end, the app still scans the other channels and
   finishes their downloads. The session then ends with an error that names the channel.
   The next run continues it from its checkpoint.

@@ -14,7 +14,7 @@ from telegram import is_session_error
 
 
 TERMINAL_OUTCOMES = {"completed", "skipped", "failed", "critical"}
-SESSION_ERROR_RETRY_SECONDS = 10
+RETRY_DELAY_SECONDS = 10
 
 
 @dataclass
@@ -23,7 +23,6 @@ class DownloadTask:
     file_info_str: str = ""
     priority: int = 0
     created_at: datetime = field(default_factory=datetime.now)
-    attempts: int = 0
     max_attempts: int = 3
     outcome_callback: Optional[
         Callable[[str, "DownloadTask", Optional[Dict[str, Any]]], None]
@@ -38,8 +37,6 @@ class DownloadTask:
 
 
 class DownloadQueue:
-    RETRY_ENQUEUE_TIMEOUT = 30.0
-
     def __init__(self, max_size: int = 100):
         self.max_size = max_size
         self._queue = asyncio.PriorityQueue(maxsize=max_size)
@@ -56,19 +53,13 @@ class DownloadQueue:
             "total_skipped": 0,
             "total_failed": 0,
             "total_critical": 0,
-            "total_retried": 0,
             "current_size": 0,
         }
 
-    async def put(
-        self,
-        task: DownloadTask,
-        is_retry: bool = False,
-        timeout: Optional[float] = None,
-    ) -> bool:
+    async def put(self, task: DownloadTask) -> bool:
         try:
             task_id = self._generate_task_id(task.media_info)
-            if not is_retry and (
+            if (
                 task_id in self._pending_tasks
                 or task_id in self._completed_tasks
                 or task_id in self._skipped_tasks
@@ -76,16 +67,10 @@ class DownloadQueue:
                 self.logger.debug(f"Task {task_id} already exists, skipping")
                 return False
 
-            if not is_retry:
-                task.priority = task.media_info.get("message_id", 0)
-
-            if timeout is None:
-                await self._queue.put(task)
-            else:
-                await asyncio.wait_for(self._queue.put(task), timeout=timeout)
-            if not is_retry:
-                self._pending_tasks[task_id] = task
-                self._stats["total_added"] += 1
+            task.priority = task.media_info.get("message_id", 0)
+            await self._queue.put(task)
+            self._pending_tasks[task_id] = task
+            self._stats["total_added"] += 1
             self._stats["current_size"] = self._queue.qsize()
             self.logger.debug(
                 f"Added task {task_id} to queue (priority: {task.priority})"
@@ -93,11 +78,6 @@ class DownloadQueue:
             return True
         except asyncio.QueueFull:
             self.logger.warning("Download queue is full, cannot add more tasks")
-            return False
-        except asyncio.TimeoutError:
-            self.logger.warning(
-                f"Download queue stayed full for {timeout}s, cannot add more tasks"
-            )
             return False
         except Exception as exc:
             self.logger.error(f"Error adding task to queue: {exc}")
@@ -151,41 +131,6 @@ class DownloadQueue:
         self._notify_task_outcome(task, outcome, result)
         self._queue.task_done()
         self._stats["current_size"] = self._queue.qsize()
-
-    async def retry_task(self, task: DownloadTask) -> bool:
-        task.attempts += 1
-
-        if task.attempts >= task.max_attempts:
-            self.logger.warning(
-                f"Task exceeded max attempts ({task.max_attempts}), marking as failed"
-            )
-            self.task_done(
-                task,
-                outcome="failed",
-                result={"status": "failed", "reason": "Task exceeded retry limit"},
-            )
-            return False
-
-        task.priority += 1000
-        success = await self.put(
-            task, is_retry=True, timeout=self.RETRY_ENQUEUE_TIMEOUT
-        )
-        if success:
-            self._queue.task_done()
-            self._stats["total_retried"] += 1
-            self._stats["current_size"] = self._queue.qsize()
-            self.logger.info(
-                f"Retrying task (attempt {task.attempts}/{task.max_attempts})"
-            )
-            return True
-
-        self.logger.warning("Failed to requeue task for retry, marking as critical")
-        self.task_done(
-            task,
-            outcome="critical",
-            result={"status": "critical", "reason": "Could not requeue task for retry"},
-        )
-        return False
 
     def _generate_task_id(self, media_info: Dict[str, Any]) -> str:
         return f"{media_info.get('channel_id', 'unknown')}_{media_info.get('message_id', 0)}"
@@ -356,40 +301,34 @@ class DownloadWorker:
 
             self.current_task = task
             self.stats["last_activity"] = datetime.now()
-            while True:
+            for attempt in range(1, task.max_attempts + 1):
                 await self.rate_limiter.acquire(self.worker_id)
                 result = await self._download_file(task)
                 outcome = result.terminal_outcome
-                if outcome != "critical" or task.attempts + 1 >= task.max_attempts:
+                if outcome in ("completed", "skipped") or attempt == task.max_attempts:
                     break
-                # Retried here because a scan keeps the queue full: requeueing would
-                # give up before a short outage ends.
-                task.attempts += 1
+                # Not requeued: a scan keeps the queue full, so workers that all wait for a
+                # free place in it would block each other.
                 self.logger.warning(
-                    f"[{self.log_worker_id}] Retrying in {SESSION_ERROR_RETRY_SECONDS}s: {task.request.filename}"
+                    f"[{self.log_worker_id}] Retrying in {RETRY_DELAY_SECONDS}s "
+                    f"(attempt {attempt}/{task.max_attempts}): {task.request.filename}"
                 )
-                await asyncio.sleep(SESSION_ERROR_RETRY_SECONDS)
+                await asyncio.sleep(RETRY_DELAY_SECONDS)
 
+            self.queue.task_done(task, outcome=outcome, result=result.to_dict())
             if outcome == "completed":
                 self.stats["tasks_completed"] += 1
-                self.queue.task_done(task, outcome="completed", result=result.to_dict())
                 self.logger.info(
                     f"[{self.log_worker_id}] [OK] Completed: {task.request.filename}"
                 )
             elif outcome == "skipped":
                 self.stats["tasks_skipped"] += 1
-                self.queue.task_done(task, outcome="skipped", result=result.to_dict())
                 self.rate_limiter.refund()
-            elif outcome == "critical":
-                self.stats["tasks_failed"] += 1
-                self.queue.task_done(task, outcome="critical", result=result.to_dict())
             else:
-                retry_success = await self.queue.retry_task(task)
-                if not retry_success:
-                    self.stats["tasks_failed"] += 1
-                    self.logger.warning(
-                        f"[{self.log_worker_id}] [FAIL] Failed: {task.request.filename}"
-                    )
+                self.stats["tasks_failed"] += 1
+                self.logger.warning(
+                    f"[{self.log_worker_id}] [FAIL] Failed: {task.request.filename}"
+                )
         except Exception as exc:
             self.logger.error(
                 f"[{self.log_worker_id}] [FAIL] Error processing task: {exc}"

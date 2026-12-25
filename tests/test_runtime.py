@@ -26,7 +26,7 @@ from app import SessionRunner
 from channels import ChannelProcessor, MediaFilter
 from download import TelegramDownloader
 from models import DownloadOutcome, DownloadRequest
-from runtime import DownloadCoordinator, DownloadQueue, DownloadTask, RateLimiter
+from runtime import DownloadCoordinator, RateLimiter
 from state import FileTracker, MessageTracker, TrackerManager
 from telegram import (
     DownloadConnections,
@@ -1132,36 +1132,31 @@ class DownloadConnectionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(Path(self.path("a")).read_bytes(), self.payload)
 
 
-class DownloadQueueTests(unittest.IsolatedAsyncioTestCase):
+class DownloadCoordinatorTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        delay_patch = patch("runtime.RETRY_DELAY_SECONDS", 0)
+        delay_patch.start()
+        self.addCleanup(delay_patch.stop)
+
     async def test_retry_keeps_join_consistent(self):
-        queue = DownloadQueue(max_size=10)
-        task = DownloadTask(
-            request=DownloadRequest.from_media_info(build_media_info(101))
+        downloader = FakeDownloader(
+            outcomes={101: lambda attempt: "failed" if attempt < 3 else "success"}
         )
+        coordinator = DownloadCoordinator(downloader, FakeConfig(workers=1))
 
-        self.assertTrue(await queue.put(task))
+        await coordinator.start()
+        try:
+            await coordinator.add_download_task(build_media_info(101))
+            await asyncio.wait_for(coordinator.wait_completion(), timeout=2.0)
+        finally:
+            await coordinator.stop()
 
-        first_attempt = await queue.get(timeout=0.1)
-        self.assertIsNotNone(first_attempt)
-        self.assertTrue(await queue.retry_task(first_attempt))
-
-        second_attempt = await queue.get(timeout=0.1)
-        self.assertIs(second_attempt, task)
-        self.assertEqual(second_attempt.attempts, 1)
-
-        queue.task_done(
-            second_attempt, outcome="completed", result={"status": "success"}
-        )
-        await asyncio.wait_for(queue.wait_empty(), timeout=0.5)
-
-        stats = queue.get_stats()
+        self.assertEqual(downloader.attempts[101], 3)
+        stats = coordinator.queue.get_stats()
         self.assertEqual(stats["total_added"], 1)
-        self.assertEqual(stats["total_retried"], 1)
         self.assertEqual(stats["completed_tasks"], 1)
         self.assertEqual(stats["failed_tasks"], 0)
 
-
-class DownloadCoordinatorTests(unittest.IsolatedAsyncioTestCase):
     async def test_terminal_outcomes_are_reported_honestly(self):
         downloader = FakeDownloader(outcomes={1: "success", 2: "skipped", 3: "failed"})
         coordinator = DownloadCoordinator(downloader, FakeConfig(workers=1))
@@ -1424,8 +1419,7 @@ class DownloadSessionTests(unittest.IsolatedAsyncioTestCase):
         )
         runner = self._build_runner(telegram, queue_size=2)
 
-        with patch.object(DownloadQueue, "RETRY_ENQUEUE_TIMEOUT", 0.05):
-            results = await self._run(runner)
+        results = await self._run(runner)
 
         self.assertEqual(results["total_files_downloaded"], 8)
         self.assertEqual(self._checkpoint(runner), 8)
@@ -1442,8 +1436,24 @@ class DownloadSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results["total_files_downloaded"], 7)
         self.assertEqual(results["total_files_failed"], 1)
         self.assertEqual(telegram.attempts[3], 3)
-        self.assertEqual(self.waits, [])
+        self.assertEqual(self.waits, [10, 10])
         self.assertEqual(self._checkpoint(runner), 8)
+
+    async def test_bad_files_in_a_row_do_not_stop_the_session(self):
+        # Every worker meets a bad file while the scan keeps the queue full.
+        bad_ids = range(3, 11)
+        telegram = FakeTelegram(
+            {"@a": self._messages(20)},
+            transfer_errors=dict.fromkeys(bad_ids, RuntimeError("file is unavailable")),
+        )
+        runner = self._build_runner(telegram, queue_size=2)
+
+        results = await self._run(runner)
+
+        self.assertEqual(results["total_files_downloaded"], 12)
+        self.assertEqual(results["total_files_failed"], len(bad_ids))
+        self.assertEqual({telegram.attempts[bad_id] for bad_id in bad_ids}, {3})
+        self.assertEqual(self._checkpoint(runner), 20)
 
     async def test_broken_scan_fails_the_session_after_the_other_channels(self):
         telegram = FakeTelegram(
