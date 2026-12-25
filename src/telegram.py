@@ -1,4 +1,5 @@
 import asyncio
+import re
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from logger import get_logger
@@ -7,12 +8,17 @@ from models import DownloadRequest, ParsedMessage
 try:
     from telethon import TelegramClient
     from telethon.errors import (
+        FileMigrateError,
+        FloodError,
         PasswordHashInvalidError,
         PhoneCodeInvalidError,
         RpcMcgetFailError,
         SessionPasswordNeededError,
+        TimedOutError,
     )
-    from telethon.tl.types import Document
+    from telethon.network import MTProtoSender
+    from telethon.tl.functions.upload import GetFileRequest
+    from telethon.tl.types import Document, InputDocumentFileLocation
     from telethon.tl.types import DocumentAttributeAudio, DocumentAttributeFilename
 
     TELETHON_AVAILABLE = True
@@ -358,6 +364,119 @@ class MessageParser:
 
 def create_message_parser(client, config_loader) -> MessageParser:
     return MessageParser(client, config_loader)
+
+
+class DownloadConnections:
+    """Downloads each file over its own connection.
+
+    Telegram limits the speed of a single connection, and Telethon shares one between
+    all downloads from a data center. Uses private Telethon APIs of the pinned version.
+    """
+
+    PART_SIZE = 512 * 1024
+    MAX_PART_ATTEMPTS = 30
+    MAX_WAIT_SECONDS = 60
+
+    def __init__(self, client):
+        self.client = client
+        self.logger = get_logger()
+        self._idle: Dict[int, list] = {}
+        self._open: list = []
+        self._connect_lock = asyncio.Lock()
+
+    async def download_media(self, document: Any, file: str) -> str:
+        try:
+            await self._download(document, file, document.dc_id)
+        except FileMigrateError as exc:
+            await self._download(document, file, exc.new_dc)
+        return file
+
+    async def close(self) -> None:
+        senders, self._open = self._open, []
+        self._idle.clear()
+        for sender in senders:
+            await sender.disconnect()
+
+    async def _download(self, document: Any, file: str, dc_id: int) -> None:
+        idle = self._idle.setdefault(dc_id, [])
+        sender = idle.pop() if idle else await self._connect(dc_id)
+        try:
+            request = GetFileRequest(
+                InputDocumentFileLocation(
+                    id=document.id,
+                    access_hash=document.access_hash,
+                    file_reference=document.file_reference,
+                    thumb_size="",
+                ),
+                offset=0,
+                limit=self.PART_SIZE,
+            )
+            with open(file, "wb") as handle:
+                while True:
+                    part = await self._request_part(sender, request)
+                    handle.write(part)
+                    if len(part) < self.PART_SIZE:
+                        break
+                    request.offset += self.PART_SIZE
+        except BaseException:
+            # The connection may be broken or still have a request in flight.
+            if sender in self._open:
+                self._open.remove(sender)
+            await sender.disconnect()
+            raise
+        idle.append(sender)
+
+    async def _request_part(self, sender: Any, request: Any) -> bytes:
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                # Zero threshold: Telethon gives up after a few waits in a row and
+                # does not wait on FLOOD_PREMIUM_WAIT at all.
+                result = await self.client._call(
+                    sender, request, flood_sleep_threshold=0
+                )
+                return result.bytes
+            except (FloodError, TimedOutError) as exc:
+                wait_seconds = self._get_wait_seconds(exc)
+                if (
+                    attempt >= self.MAX_PART_ATTEMPTS
+                    or wait_seconds > self.MAX_WAIT_SECONDS
+                ):
+                    raise
+            self.logger.debug(f"Waiting {wait_seconds}s before retrying a file part")
+            await asyncio.sleep(wait_seconds)
+
+    @staticmethod
+    def _get_wait_seconds(exc: Any) -> int:
+        seconds = getattr(exc, "seconds", None)
+        if seconds is None:
+            match = re.search(r"WAIT_(\d+)", str(exc))
+            seconds = int(match.group(1)) if match else 1
+        return max(seconds, 1)
+
+    async def _connect(self, dc_id: int) -> Any:
+        # Exporting a login mutates state shared by the whole client.
+        async with self._connect_lock:
+            client = self.client
+            if dc_id != client.session.dc_id:
+                sender = await client._create_exported_sender(dc_id)
+            else:
+                dc = await client._get_dc(dc_id)
+                sender = MTProtoSender(client.session.auth_key, loggers=client._log)
+                await sender.connect(
+                    client._connection(
+                        dc.ip_address,
+                        dc.port,
+                        dc.id,
+                        loggers=client._log,
+                        proxy=client._proxy,
+                        local_addr=client._local_addr,
+                    )
+                )
+            self._open.append(sender)
+            self.logger.debug(f"Opened download connection {len(self._open)} to DC {dc_id}")
+            return sender
 
 
 class TelegramDocumentLocator:

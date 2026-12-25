@@ -194,6 +194,9 @@ Start with the supplied worker count, or try `--workers 1` for an unstable conne
 `requests_per_second` and `burst_size` control how often workers begin download
 attempts; they do not limit every Telegram request or the transfer speed in MB/s.
 
+Each worker downloads over its own connection, because Telegram limits the speed of a
+single connection. If Telegram asks to slow down, the worker waits and continues.
+
 `max_queue_size` controls how many files can wait for a worker. Scanning pauses when
 that queue fills up.
 

@@ -11,7 +11,7 @@ from runtime import (
     create_download_monitor,
 )
 from state import TrackerManager
-from telegram import create_client, create_message_parser
+from telegram import DownloadConnections, create_client, create_message_parser
 
 
 class SessionManager:
@@ -121,6 +121,7 @@ class SessionRunner:
         self.tracker_manager = TrackerManager(self.config.get_download_dir())
         self.media_filter = create_media_filter(self.config)
         self.client = None
+        self.download_connections = None
         self.parser = None
         self.downloader = None
         self.download_coordinator = None
@@ -137,8 +138,9 @@ class SessionRunner:
             raise RuntimeError("Failed to connect to Telegram")
 
         self.parser = create_message_parser(self.client.get_client(), self.config)
+        self.download_connections = DownloadConnections(self.client.get_client())
         self.downloader = create_downloader(
-            self.client.get_client(), self.config, file_tracker=None
+            self.download_connections, self.config, file_tracker=None
         )
         self.download_coordinator = create_download_coordinator(
             self.downloader, self.config
@@ -279,6 +281,8 @@ class SessionRunner:
         return cleanup_missing_entries(self.tracker_manager, self.logger)
 
     async def close(self):
+        if self.download_connections:
+            await self.download_connections.close()
         if self.client:
             await self.client.disconnect()
         self.logger.info("=" * 50)

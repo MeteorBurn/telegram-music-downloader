@@ -11,7 +11,7 @@ tasks. Runtime state is per-channel JSON. User setup and options are in [README.
 | `src/main.py` | Argument parser, command dispatch, top-level results and errors |
 | `src/app.py` | `SessionRunner`, client/component lifecycle, session limits, statistics and cleanup; session-file helpers |
 | `src/config.py` | YAML merge, required-field validation, getters and directory creation |
-| `src/telegram.py` | Authentication, entity resolution, chronological message parsing, document locator reconstruction |
+| `src/telegram.py` | Authentication, entity resolution, chronological message parsing, document locator reconstruction, `DownloadConnections` |
 | `src/channels.py` | Channel paths, pre-download filters, scan/queue orchestration and checkpoint callbacks |
 | `src/download.py` | Skip checks, naming, download, duration validation, normalization and file registration |
 | `src/renamer.py` | Pure filename cleanup functions |
@@ -167,6 +167,12 @@ Defaults in getters can differ from the values supplied by `src/config.yaml`.
   retryable; nothing in `src/` writes the blacklist now. `add_blacklisted_file()` /
   `remove_from_blacklist()` remain the operator-facing API and stored entries are still
   honored by `should_skip_file()`.
+- `DownloadConnections` gives each running transfer its own `MTProtoSender` (reused when
+  idle, dropped after an error) because Telegram limits speed per connection (about
+  5 MB/s measured) and Telethon's `download_media` shares one per data center. It
+  requests 512 KB parts in order and waits out `FLOOD_WAIT`/`FLOOD_PREMIUM_WAIT` up to
+  60 seconds each. It relies on private Telethon APIs; recheck it when changing the
+  pinned version. `SessionRunner.close()` closes these connections.
 - `TelegramDocumentLocator` reconstructs a `Document` from request fields, reusing the
   document's real `dc_id` (`1` only when the field is absent) so downloads do not pay a
   `FileMigrateError` round trip per file. It does not fetch a fresh message or refresh an

@@ -10,6 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from telethon.errors import FloodError, FloodWaitError
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = PROJECT_ROOT / "src"
@@ -22,7 +24,7 @@ from download import TelegramDownloader
 from models import DownloadOutcome, DownloadRequest
 from runtime import DownloadCoordinator, DownloadQueue, DownloadTask, RateLimiter
 from state import FileTracker, MessageTracker, TrackerManager
-from telegram import TelegramDocumentLocator
+from telegram import DownloadConnections, TelegramDocumentLocator
 
 
 class FakeParser:
@@ -888,6 +890,103 @@ class DownloadIntegrityTests(unittest.IsolatedAsyncioTestCase):
             tracked.write_bytes(DOWNLOAD_PAYLOAD[:3])
             should_skip, _reason = tracker.should_skip_file(request)
             self.assertFalse(should_skip)
+
+
+class FakeSender:
+    def __init__(self):
+        self.disconnected = False
+
+    async def disconnect(self):
+        self.disconnected = True
+
+
+class FakeTransferClient:
+    """Serves file parts; `errors` are raised before the first part is returned."""
+
+    def __init__(self, payload: bytes, errors=()):
+        self.session = SimpleNamespace(dc_id=2)
+        self.payload = payload
+        self.errors = list(errors)
+        self.senders = []
+        self.used_senders = []
+
+    async def _create_exported_sender(self, _dc_id):
+        self.senders.append(FakeSender())
+        return self.senders[-1]
+
+    async def _call(self, sender, request, flood_sleep_threshold=None):
+        self.used_senders.append(sender)
+        await asyncio.sleep(0)
+        if self.errors:
+            raise self.errors.pop(0)
+        part = self.payload[request.offset : request.offset + request.limit]
+        return SimpleNamespace(bytes=part)
+
+
+class DownloadConnectionsTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.payload = bytes(range(256)) * 5000  # Three parts, the last one short.
+
+    def path(self, name):
+        return str(Path(self.temp_dir.name) / name)
+
+    @staticmethod
+    def document():
+        return SimpleNamespace(id=1, access_hash=2, file_reference=b"ref", dc_id=4)
+
+    async def test_parallel_downloads_use_separate_reusable_connections(self):
+        client = FakeTransferClient(self.payload)
+        connections = DownloadConnections(client)
+
+        for _ in range(2):
+            await asyncio.gather(
+                *(
+                    connections.download_media(self.document(), self.path(name))
+                    for name in ("a", "b", "c")
+                )
+            )
+
+        self.assertEqual(len(client.senders), 3)
+        self.assertEqual(set(client.used_senders), set(client.senders))
+        for name in ("a", "b", "c"):
+            self.assertEqual(Path(self.path(name)).read_bytes(), self.payload)
+
+        await connections.close()
+        self.assertTrue(all(sender.disconnected for sender in client.senders))
+
+    async def test_download_waits_out_speed_limits(self):
+        limits = [FloodWaitError(None, capture=2)] * 8 + [
+            FloodError(None, "FLOOD_PREMIUM_WAIT_3", 420)
+        ]
+        client = FakeTransferClient(self.payload, limits)
+        real_sleep = asyncio.sleep
+        waits = []
+
+        async def fake_sleep(seconds):
+            if seconds:
+                waits.append(seconds)
+            await real_sleep(0)
+
+        with patch("telegram.asyncio.sleep", fake_sleep):
+            await DownloadConnections(client).download_media(
+                self.document(), self.path("a")
+            )
+
+        self.assertEqual(waits, [2] * 8 + [3])
+        self.assertEqual(Path(self.path("a")).read_bytes(), self.payload)
+
+    async def test_failed_download_drops_its_connection(self):
+        client = FakeTransferClient(self.payload, [ConnectionError("reset")])
+        connections = DownloadConnections(client)
+
+        with self.assertRaises(ConnectionError):
+            await connections.download_media(self.document(), self.path("a"))
+        await connections.download_media(self.document(), self.path("a"))
+
+        self.assertTrue(client.senders[0].disconnected)
+        self.assertEqual(len(client.senders), 2)
 
 
 class DownloadQueueTests(unittest.IsolatedAsyncioTestCase):
