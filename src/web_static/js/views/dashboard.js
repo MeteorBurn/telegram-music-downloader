@@ -171,6 +171,7 @@ export function mount(root) {
   const sub = h("p", { class: "deck-sub" });
   const meter = createMeter();
   const alertHost = h("div", { class: "deck-alert" });
+  const deckChannels = h("div", { class: "deck-channels", "aria-label": "Channels", role: "group", hidden: true });
   const deck = h(
     "section",
     { class: "deck", "aria-label": "Session" },
@@ -179,7 +180,7 @@ export function mount(root) {
       { class: "deck-core" },
       h("div", { class: "deck-glow" }),
       h("div", { class: "deck-top" }, h("div", { class: "deck-status" }, badge.el, context), controls),
-      h("div", { class: "deck-figure" }, headline, h("div", { class: "deck-aside" }, count, sub)),
+      h("div", { class: "deck-figure" }, headline, deckChannels, h("div", { class: "deck-aside" }, count, sub)),
       h("div", null, meter.el, h("div", { class: "meter-scale micro", "aria-hidden": "true" }, ["0", "25", "50", "75", "100"].map((tick) => h("span", null, tick)))),
       alertHost,
     ),
@@ -223,7 +224,7 @@ export function mount(root) {
     ),
   );
 
-  // Idle: channels + primer. Active: lanes + channels. Ended: channels + last session.
+  // Idle: channels + primer. Active: lanes, with the channels listed in the deck. Ended: channels + last session.
   const columns = h("div", { class: "dash-cols" }, lanesPanel, channelsPanel, summaryPanel, primer);
 
   const loading = h(
@@ -593,24 +594,29 @@ export function mount(root) {
   function renderChannels(status) {
     const done = status.channels_done ?? [];
     const active = isActive(status);
-    if (active && status.current_channel) lastScan = { startedAt: status.started_at, channel: status.current_channel };
-    const current = active ? status.current_channel : null;
+    if (active) {
+      if (status.current_channel) lastScan = { startedAt: status.started_at, channel: status.current_channel };
+      // The panel is hidden during a session; the deck lists the channels instead.
+      const listed = configured?.channels ?? [];
+      const signature = JSON.stringify(listed.map(channelText));
+      if (signature !== channelsSignature) deckChannels.replaceChildren(...listed.map(channelLabel));
+      channelsSignature = signature;
+      return;
+    }
     const finished = new Set(done.map((item) => String(item.channel_name)));
     // After a stop or failure the status no longer names the channel it was reading; the one
     // remembered during the run was scanned partially, not skipped.
     const partial =
-      !active && status.started_at && lastScan.startedAt === status.started_at && lastScan.channel && !finished.has(String(lastScan.channel))
+      status.started_at && lastScan.startedAt === status.started_at && lastScan.channel && !finished.has(String(lastScan.channel))
         ? lastScan.channel
         : null;
     const total = status.total_channels ?? 0;
-    const remaining = Math.max(0, total - done.length - (current || partial ? 1 : 0));
-    const idle = !active && !total && status.state === "idle";
+    const remaining = Math.max(0, total - done.length - (partial ? 1 : 0));
+    const idle = !total && status.state === "idle";
     const signature = JSON.stringify([
       done.map((item) => [item.channel_name, item.files_queued, item.files_found, item.messages_processed]),
-      current,
       partial,
       remaining,
-      active,
       status.state,
       idle ? configured?.channels : null,
     ]);
@@ -627,21 +633,10 @@ export function mount(root) {
         "div",
         { class: "chan" },
         h("span", { class: "chan-glyph", "data-tone": "ok" }, icon("check-bold", { size: "0.875rem" })),
-        h("div", { class: "chan-main" }, h("span", { class: "chan-title" }, channels.get().has(String(item.channel_name)) ? channelLabel(item.channel_name) : `${item.channel_title || ""} (${item.channel_name})`.trim()), !active && resumeLines(item.channel_name)),
+        h("div", { class: "chan-main" }, h("span", { class: "chan-title" }, channels.get().has(String(item.channel_name)) ? channelLabel(item.channel_name) : `${item.channel_title || ""} (${item.channel_name})`.trim()), resumeLines(item.channel_name)),
         h("div", { class: "chan-stats" }, stat(item.files_queued, "queued"), stat(item.files_found, "found"), stat(item.messages_processed, "messages")),
       ),
     );
-    if (current) {
-      rows.push(
-        h(
-          "div",
-          { class: "chan" },
-          h("span", { class: "chan-glyph", "data-tone": "ok" }, eqGlyph(status.state === "running")),
-          h("div", { class: "chan-main" }, h("span", { class: "chan-title" }, channelLabel(current)), h("span", { class: "chan-id" }, "Reading messages")),
-          h("span", { class: "chan-state", "data-tone": "ok" }, "Scanning"),
-        ),
-      );
-    }
     if (partial) {
       rows.push(
         h(
@@ -660,27 +655,23 @@ export function mount(root) {
       );
     }
     if (remaining > 0) {
-      const waiting = active && status.state !== "stopping";
       // With the interrupted channel known, the rest were never reached; without it (the page
       // was opened after the run) one of them was partly read, so they are only "unfinished".
-      const reached = Boolean(current || partial);
+      const reached = Boolean(partial);
       const untouched = status.state === "failed" && !done.length;
-      const title =
-        waiting || reached ? `${remaining} more ${plural(remaining, "channel")}` : `${remaining} ${plural(remaining, "channel")} not ${untouched ? "scanned" : "finished"}`;
-      const detail = waiting
-        ? "Scanned after the current one"
-        : reached
-          ? "Not reached in this session"
-          : untouched
-            ? "The session failed before any channel was fully scanned"
-            : "The session ended before they were fully scanned; each resumes from its checkpoint";
+      const title = reached ? `${remaining} more ${plural(remaining, "channel")}` : `${remaining} ${plural(remaining, "channel")} not ${untouched ? "scanned" : "finished"}`;
+      const detail = reached
+        ? "Not reached in this session"
+        : untouched
+          ? "The session failed before any channel was fully scanned"
+          : "The session ended before they were fully scanned; each resumes from its checkpoint";
       rows.push(
         h(
           "div",
           { class: "chan" },
-          h("span", { class: "chan-glyph", "data-tone": "muted" }, icon(waiting ? "clock" : "prohibit")),
+          h("span", { class: "chan-glyph", "data-tone": "muted" }, icon("prohibit")),
           h("div", { class: "chan-main" }, h("span", { class: "chan-title" }, title), h("span", { class: "chan-id" }, detail)),
-          h("span", { class: "chan-state", "data-tone": "muted" }, waiting ? "Waiting" : reached ? "Skipped" : "Unfinished"),
+          h("span", { class: "chan-state", "data-tone": "muted" }, reached ? "Skipped" : "Unfinished"),
         ),
       );
     }
@@ -794,6 +785,8 @@ export function mount(root) {
       const firstPaint = layout === null || layout === "loading" || layout === "error";
       layout = next;
       lanesPanel.hidden = next !== "active";
+      deckChannels.hidden = next !== "active";
+      channelsPanel.hidden = next === "active";
       summaryPanel.hidden = next !== "ended";
       readouts.el.hidden = next === "idle";
       primer.hidden = next !== "idle";

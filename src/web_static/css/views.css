@@ -61,6 +61,7 @@
 
 .deck-status {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: start;
   gap: var(--space-3);
   min-inline-size: 0;
@@ -68,6 +69,7 @@
 
 .deck-context {
   display: flex;
+  max-inline-size: 100%;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-1) var(--space-2);
@@ -175,6 +177,19 @@
   line-height: 0.95;
 }
 
+.deck-channels {
+  display: grid;
+  flex: 1 1 20rem;
+  align-self: center;
+  justify-items: start;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  max-block-size: 8rem;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  color: var(--text-1);
+}
+
 .deck-aside {
   display: grid;
   justify-items: end;
@@ -212,6 +227,10 @@
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
   align-items: start;
   gap: var(--space-4);
+}
+
+.dash-cols[data-layout="active"] {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .lanes {
@@ -298,6 +317,7 @@
   display: inline-flex;
   align-items: baseline;
   gap: 0.4em;
+  min-inline-size: 0;
   max-inline-size: 100%;
   vertical-align: bottom;
 }
@@ -435,6 +455,13 @@
   }
 }
 
+@media (max-width: 1279.98px) {
+  .deck-channels {
+    flex-basis: 100%;
+    order: 1;
+  }
+}
+
 @media (max-width: 1099.98px) {
   .dash-cols {
     grid-template-columns: minmax(0, 1fr);
@@ -459,6 +486,11 @@
     align-items: flex-start;
     flex-direction: column;
     gap: var(--space-3);
+  }
+
+  .deck-channels {
+    flex: none;
+    align-self: stretch;
   }
 
   .deck-aside {
